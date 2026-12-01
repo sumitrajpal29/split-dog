@@ -1,0 +1,9 @@
+{
+  "expo": {
+    "name": "Split Dog",
+    "slug": "split-dog",
+    "version": "1.0.0",
+    "ios": { "bundleIdentifier": "com.splitdog.app" },
+    "android": { "package": "com.splitdog.app" }
+  }
+}

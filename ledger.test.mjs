@@ -1,0 +1,26 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseMoney, splitAmount, balancesFor, suggestPayments } from './ledger.js';
+
+test('parses decimal amounts without floating-point rounding', () => {
+  assert.equal(parseMoney('12.30'), 1230);
+  assert.ok(Number.isNaN(parseMoney('1.001')));
+});
+
+test('equal, exact, and percentage shares preserve the total', () => {
+  const people = ['a', 'b', 'c'];
+  assert.deepEqual(splitAmount(100, 'Equal', people, {}).map(s => s.amount), [34, 33, 33]);
+  assert.deepEqual(splitAmount(101, 'Percent', people, { a: '20', b: '40', c: '40' }).map(s => s.amount), [20, 41, 40]);
+  assert.deepEqual(splitAmount(101, 'Exact', people, { a: '0', b: '1', c: '0.01' }).map(s => s.amount), [0, 100, 1]);
+  assert.throws(() => splitAmount(100, 'Exact', ['a'], { a: '2' }));
+});
+
+test('netted suggestions account for partial repayments', () => {
+  const group = { members: ['a', 'b', 'c'].map(id => ({ id })), entries: [
+    { kind: 'expense', amount: 120000, payer: 'a', shares: splitAmount(120000, 'Equal', ['a', 'b', 'c'], {}) },
+    { kind: 'expense', amount: 60000, payer: 'b', shares: splitAmount(60000, 'Equal', ['a', 'b', 'c'], {}) },
+    { kind: 'payment', from: 'c', to: 'a', amount: 25000 },
+  ] };
+  assert.deepEqual(balancesFor(group), { a: 35000, b: 0, c: -35000 });
+  assert.deepEqual(suggestPayments(balancesFor(group)), [{ from: 'c', to: 'a', amount: 35000 }]);
+});

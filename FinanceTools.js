@@ -15,15 +15,27 @@ function validDate(value) {
   return Number.isFinite(+parsed) && parsed.toISOString().slice(0,10)===value;
 }
 
-export function FinanceTools({userId,accounts,onClose}) {
-  const [tab,setTab]=useState('Budget');
+export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addIncome = false}) {
+  const [tab,setTab]=useState(initialTab);
   const [asOf,setAsOf]=useState(today);
   const [date,setDate]=useState(today);
   const [data,setData]=useState(null);
-  const [form,setForm]=useState(null);
+  const [form,setForm]=useState(addIncome ? { action: 'Income' } : null);
   const [error,setError]=useState('');
   const [revision,setRevision]=useState(0);
   const [pages,setPages]=useState(1);
+  const [bankAccounts, setBankAccounts] = useState(null);
+  const [accountError, setAccountError] = useState('');
+  const needsAccounts = accounts == null && (form?.action === 'Income' || form?.action === 'Update holding');
+  useEffect(() => {
+    if (!needsAccounts) return;
+    let active = true;
+    setAccountError('');
+    rows(supabase.from('money_accounts').select('id,name,kind').eq('owner_id', userId).eq('kind', 'bank').order('name'))
+      .then(result => { if (active) setBankAccounts(result); })
+      .catch(issue => { if (active) setAccountError(issue.message || 'Could not load bank accounts.'); });
+    return () => { active = false; };
+  }, [userId, needsAccounts, revision]);
   useEffect(()=>{
     let alive=true,version=0;
     setData(null);
@@ -52,8 +64,13 @@ export function FinanceTools({userId,accounts,onClose}) {
     void refresh();const stop=watchLedger(supabase,{userId},refresh);
     return()=>{alive=false;stop();};
   },[userId,tab,asOf,revision,pages]);
-  const done=()=>{setForm(null);setRevision(n=>n+1);};
-  if(form)return <FinanceForm userId={userId} accounts={accounts} form={form} date={asOf} onClose={()=>setForm(null)} onSaved={done}/>;
+  const closeForm = () => addIncome ? onClose() : setForm(null);
+  const done = () => { closeForm(); setRevision(n => n + 1); };
+  if (needsAccounts && !bankAccounts) return <Dialog title={form.action} onClose={closeForm}>
+    {accountError ? <><Text accessibilityRole="alert" style={styles.error}>{accountError}</Text>
+      <Button title="Retry" onPress={() => setRevision(n => n + 1)} /></> : <ActivityIndicator />}
+  </Dialog>;
+  if(form)return <FinanceForm userId={userId} accounts={accounts ?? bankAccounts ?? []} form={form} date={asOf} onClose={closeForm} onSaved={done}/>;
   return <Dialog title="My finances" onClose={onClose}>
     <Chips choices={['Budget','History','Net worth','UPI'].map(id=>({id,label:id}))} selected={[tab]} onSelect={id=>{if(tab!==id){setData(null);setTab(id);}}}/>
     {['Budget','Net worth'].includes(tab)&&<><Field label={tab==='Budget'?'Month (enter any date)':'As of (YYYY-MM-DD)'} value={date} onChangeText={setDate}/>

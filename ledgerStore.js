@@ -27,6 +27,13 @@ export function listPersonalExpenses(client, userId, cursor) {
     'spent_on', cursor);
 }
 
+export function listRecentSplitShares(client, userId, limit) {
+  return dataFrom(client.from('expenses')
+    .select('id,description,spent_on,expense_shares!inner(amount_paise,group_members!inner(user_id))')
+    .eq('expense_shares.group_members.user_id', userId)
+    .order('spent_on', { ascending: false }).order('id', { ascending: false }).limit(limit));
+}
+
 export function listGroups(client) {
   return dataFrom(client.from('groups').select('id,name,currency,kind,created_by,group_members(id,user_id,display_name)')
     .order('name').order('id'));

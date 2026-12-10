@@ -1,4 +1,5 @@
 import 'react-native-url-polyfill/auto';
+import './authCrypto';
 import { createClient } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform } from 'react-native';
@@ -7,6 +8,7 @@ import { supabaseConfig } from './supabaseStatus';
 export const supabase = supabaseConfig ? createClient(supabaseConfig.url, supabaseConfig.publishableKey, {
   auth: {
     ...(Platform.OS !== 'web' ? { storage: AsyncStorage, autoRefreshToken: false } : {}),
+    flowType: 'pkce',
     persistSession: true,
     detectSessionInUrl: false,
   },
@@ -33,4 +35,14 @@ export function watchSession(onChange) {
       void supabase.auth.stopAutoRefresh();
     }
   };
+}
+
+// Pin mutations started by one account to its token throughout the operation.
+export async function clientForAccount(owner) {
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (error) throw error;
+  if (!owner || session?.user.id !== owner) throw Error('Sign in to the original account to continue.');
+  return createClient(supabaseConfig.url, supabaseConfig.publishableKey, {
+    accessToken: async () => session.access_token,
+  });
 }

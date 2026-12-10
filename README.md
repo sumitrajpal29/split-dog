@@ -1,6 +1,6 @@
 # Split Dog
 
-Split Dog tracks shared INR expenses and repayments. This first version stores groups and their activity on the device.
+Split Dog tracks INR expenses, splits and personal finances. Guests can save a split on their device. Signed-in users can sync expenses, invite participants, view monthly budgets, and track accounts, debt and investments.
 
 ## Run
 
@@ -23,22 +23,95 @@ Open the Expo project on Android or iPhone using a compatible Expo client or dev
 
 Run `npm test` for the ledger tests.
 
-The shared beta still needs account sign-in, invite links, and a synced backend. Repayments are records of payments made outside the app.
+Repayments record payments made outside the app. To share a synced split, its creator can generate a single-use invitation code for a named participant.
 
 ## Connect a Supabase project
 
 1. Set `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in the gitignored `.env` file. Use the Project URL and the `sb_publishable_` key from the Supabase Connect panel.
-2. In that project's SQL Editor, create a new query, paste the contents of [the ledger migration](supabase/migrations/202612010001_create_ledger.sql), and run it once. It creates the ledger tables and the connection-check function in a single transaction.
-3. Restart Expo after editing `.env`. On the home screen, select **Check connection**. A successful check displays **Database connected**.
+2. In that project's SQL Editor, apply the files in [supabase/migrations](supabase/migrations) once each, in filename order. For an existing installation, start with the first unapplied migration.
+3. Restart Expo after editing `.env`. On the home screen, select **Connection status → Check connection**. A successful check displays **Database connected**.
 
-The connection check reads a fixed status string from Supabase. The ledger still uses device storage. The migration enables row-level security and restricts all five tables until sign-in, group membership policies, and transactional ledger writes are added.
+The connection check tests the base status function. Each feature requires its corresponding migration.
 
-## Enable sign-in by email code
+## Enable Google sign-in
 
-In Supabase Authentication, enable the Email provider and new user sign-ups. Update both the **Confirm signup** and **Magic Link** email templates to include a numeric code:
+1. In Google Auth Platform, configure the consent screen and create a **Web application**
+   OAuth client. Add the callback shown by the Supabase Google provider as an
+   authorized redirect URI. If the Google app is in Testing, add your test Google account.
+2. In Supabase **Authentication → Sign In / Providers → Google**, enter the
+   Google client ID and secret and enable Google.
+3. In Supabase **Authentication → URL Configuration**, allow the Split Dog return URLs.
+   For local web use `http://localhost:8081/`. For production web use the deployed
+   origin with a trailing slash. For mobile builds use `com.splitdog.app://auth/callback`.
+4. Open Split Dog on the web or in a mobile build and select **Sign in → Continue
+   with Google**. Reload to check the session, then sign out and sign in again.
 
-```html
-<p>Your Split Dog code is <strong>{{ .Token }}</strong>.</p>
-```
+## Guest data and account ownership
 
-Restart the preview and select **Sign in → Send code**. Use a project team member’s email with Supabase’s default SMTP service. To test with outside addresses, configure custom SMTP in Supabase. Enter the code in Split Dog, then reload to verify the session persists. Signing in does not sync the local ledger.
+Guests can record personal expenses, create groups and splits, and save invitation
+links or codes on the current browser or device. Sign in, choose **Review guest data
+on this device**, check the destination email, and import the items you want.
+For older ledgers, select the participant who represents you. Each import is
+reserved for that account and removed from guest storage after the server confirms
+it. Retrying an interrupted import uses the same identifiers. Clearing browser
+site data or uninstalling the app before import can erase the only copy.
+
+**Personal expenses** reads the signed-in owner's purchases. **Synced splits**
+reads groups through the account's linked memberships. Google supplies the
+display name stored on each linked member. Supabase's user UUID identifies the
+account across devices. To invite someone, choose their existing participant in
+the synced group and copy its invitation link or code. The recipient selects
+**Join by link or code** and accepts while signed in. Their existing shares and
+repayments stay attached to that participant. A signed-out recipient can save
+the invite and accept it from the guest review after signing in.
+
+Apply `202612110001_account_membership_names.sql` after the earlier ledger
+migrations. It updates existing linked names, keeps later name changes in sync,
+and records completed claims so retries are safe.
+
+## Money accounts
+
+Apply the SQL files under `supabase/migrations` in filename order, once each.
+Sign in, open **Money**, then use **Add account** to enter cash, bank, or card
+balances as of the start of tracking. Enter card debt as a positive opening
+amount. Record subsequent purchases with **Add personal purchase**. Selecting
+**Untracked** still includes the purchase in monthly spending.
+
+A card statement tracks a bill and its due date. Adding it does not increase
+the card balance. Start with the unpaid amount if recording a bill partway
+through its cycle. For subsequent bills, exclude amounts already tracked on
+an earlier statement. Use **Record payment** on the statement for full or
+partial payments. The transfer reduces both bank funds and card debt.
+
+### Loans and EMIs
+
+After applying the loans and EMIs migration, open **Money → Loans and EMIs**.
+For an existing loan, enter its remaining principal and select **Already
+accounted for**. For a new disbursement, select the bank that received it to
+increase that balance once. Use **Schedule EMI** to enter the due date and the
+principal and interest/fee components from the lender's schedule.
+
+Use **Record EMI payment** after paying an installment. The bank or cash
+balance falls by the full installment, outstanding debt falls by its principal
+component, and the monthly recap includes the interest and fees on the payment
+date. The **Paid** tab shows recorded installments.
+
+### Card payment reminders
+
+On Android or iOS, open **Money → Card statements → Payment reminders** on
+an unpaid statement. Select any combination of the due day, one day before,
+and three days before, then allow notifications. Reminders are scheduled on
+that phone for 9 AM local time. Selecting today after 9 AM requests an
+immediate reminder. Clear all selections to turn them off.
+
+Use **Record payment** on the statement and pick the source account. A full
+payment clears pending reminders when the phone syncs. A partial payment keeps
+them. A phone that is offline may still show a reminder after a payment made
+on another device. For a native standalone installation, rebuild the app to
+include the Expo notifications module. Web shows the due date in Money.
+
+## Future sign-in methods
+
+Add email, Apple, and phone through the same Supabase Auth project when ready.
+Test account linking before rollout so returning users can keep their existing
+ledger access when adding a sign-in method.

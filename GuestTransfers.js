@@ -1,0 +1,78 @@
+import React, { useState } from 'react';
+import { Text, View } from 'react-native';
+import { clientForAccount } from './supabaseClient';
+import { addGuestItem, importGuestItem } from './guestStore';
+import { inviteCode } from './invitations';
+import { savePersonalExpense } from './ledgerStore';
+import { Button, Chips, Dialog, Field, money, styles } from './ui';
+
+async function acceptInvite(client, code) {
+  const { error } = await client.rpc('accept_split_invite', { p_token: code });
+  if (error) throw error;
+}
+
+export function JoinGroup({ user, initialCode, onSaved, onClose }) {
+  const [value, setValue] = useState(initialCode ?? '');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function join() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const code = inviteCode(value);
+      if (!code) throw Error('Enter the invitation link or code from the group creator.');
+      if (user) await acceptInvite(await clientForAccount(user.id), code);
+      else await addGuestItem({ id: code, kind: 'invitation', name: 'Group invitation' });
+      await onSaved();
+    } catch (issue) { setError(issue.message); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title="Join group" onClose={() => { if (!busy) onClose(); }}>
+    <Field label="Invitation link or code" value={value} onChangeText={setValue}
+      maxLength={2048} autoCapitalize="none" autoCorrect={false} />
+    <Text style={styles.body}>{user ? 'Accept as ' + user.email + ' to link this participant and their existing splits.' :
+      'Save this invitation on this device. Sign in and accept it to access the group.'}</Text>
+    {!!error && <Text style={styles.error}>{error}</Text>}
+    <Button title={user ? 'Accept invitation' : 'Save invitation'} onPress={join} disabled={busy} />
+  </Dialog>;
+}
+
+function ImportItem({ item, user, onSaved }) {
+  const [self, setSelf] = useState(item.self ?? item.claimSelf ?? null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const group = Array.isArray(item.members);
+  async function save() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const client = await clientForAccount(user.id);
+      const remaining = await importGuestItem(item.id, user.id, self, async record => {
+        if (record.kind === 'invitation') return acceptInvite(client, record.id);
+        if (record.kind === 'personal') return savePersonalExpense(client, user.id, record);
+        const { error: issue } = await client.rpc('claim_guest_group', { p_ledger: record, p_self: record.claimSelf });
+        if (issue) throw issue;
+      });
+      onSaved(remaining);
+    } catch (issue) { setError(issue.message); }
+    finally { setBusy(false); }
+  }
+  return <View style={styles.card}>
+    <Text style={styles.label}>{item.description ?? item.name}</Text>
+    {group && <><Text style={styles.small}>{item.entries.length} entries · Choose your member</Text>
+      <Chips choices={item.members.map(m => ({ id: m.id, label: m.name }))} selected={[self]}
+        onSelect={id => { if (!busy && !item.self) setSelf(id); }} /></>}
+    {item.kind === 'personal' && <Text style={styles.small}>{money(item.amount)} · {item.spentOn}</Text>}
+    {!!error && <Text style={styles.error}>{error}</Text>}
+    <Button secondary title={item.kind === 'invitation' ? 'Accept invitation' : 'Import to my account'}
+      disabled={busy || (group && !self)} onPress={save} />
+  </View>;
+}
+
+export function GuestImports({ items, user, onSaved, onClose }) {
+  return <Dialog title="Review guest data" onClose={onClose}>
+    <Text style={styles.body}>Choose what to add to {user.email}. Each completed import moves from this device to your account.</Text>
+    {items.length ? items.map(item => <ImportItem key={item.id} item={item} user={user} onSaved={onSaved} />)
+      : <Text style={styles.body}>All selected data is saved.</Text>}
+  </Dialog>;
+}

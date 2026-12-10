@@ -2,7 +2,9 @@
   "expo": {
     "name": "Split Dog",
     "slug": "split-dog",
+    "scheme": "com.splitdog.app",
     "version": "1.0.0",
+    "plugins": ["expo-notifications"],
     "ios": { "bundleIdentifier": "com.splitdog.app" },
     "android": { "package": "com.splitdog.app" }
   }

@@ -1,0 +1,114 @@
+import { parseMoney } from './ledger.js';
+
+const pageSize = 30;
+const personalFields = 'id,description,amount_paise,spent_on,created_at,updated_at,category,payment_medium,mood,account_id';
+const groupFields = 'id,payer_id,description,amount_paise,spent_on,split_method,created_at,updated_at,expense_shares(member_id,amount_paise,percentage_basis_points)';
+const repaymentFields = 'id,from_member_id,to_member_id,amount_paise,created_at';
+
+async function dataFrom(query) {
+  const { data, error } = await query;
+  if (error) throw error;
+  return data;
+}
+
+async function page(query, sortColumn, cursor) {
+  if (cursor) {
+    const date = cursor[sortColumn];
+    query = query.or(`${sortColumn}.lt.${date},and(${sortColumn}.eq.${date},id.lt.${cursor.id})`);
+  }
+  const rows = await dataFrom(query.order(sortColumn, { ascending: false })
+    .order('id', { ascending: false }).limit(pageSize + 1));
+  const items = rows.slice(0, pageSize);
+  return { items, nextCursor: rows.length > pageSize ? items.at(-1) : null };
+}
+
+export function listPersonalExpenses(client, userId, cursor) {
+  return page(client.from('personal_expenses').select(personalFields).eq('owner_id', userId),
+    'spent_on', cursor);
+}
+
+export function listGroups(client) {
+  return dataFrom(client.from('groups').select('id,name,currency,kind,created_by,group_members(id,user_id,display_name)')
+    .order('name').order('id'));
+}
+
+export function listGroupExpenses(client, groupId, cursor) {
+  return page(client.from('expenses').select(groupFields).eq('group_id', groupId), 'spent_on', cursor);
+}
+
+export function listRepayments(client, groupId, cursor) {
+  return page(client.from('repayments').select(repaymentFields).eq('group_id', groupId),
+    'created_at', cursor);
+}
+
+export function readGroupBalances(client, groupId) {
+  return dataFrom(client.rpc('group_balances', { p_group_id: groupId }));
+}
+
+export async function savePersonalExpense(client, userId, expense) {
+  const { id, description, amount, spentOn, updatedAt } = expense;
+  const fields = { description, amount_paise: amount, spent_on: spentOn };
+  for (const [key, column] of [
+    ['category', 'category'],
+    ['paymentMedium', 'payment_medium'],
+    ['accountId', 'account_id'],
+    ['mood', 'mood'],
+  ]) {
+    if (expense[key] !== undefined) fields[column] = expense[key];
+  }
+  const table = client.from('personal_expenses');
+  if (updatedAt) {
+    return dataFrom(table.update(fields).eq('owner_id', userId).eq('id', id)
+      .eq('updated_at', updatedAt).select(personalFields).single());
+  }
+
+  // Ignore duplicate create retries and read back the row if the first request committed.
+  const created = await dataFrom(table.upsert({ id, ...fields }, { onConflict: 'id', ignoreDuplicates: true })
+    .select(personalFields).maybeSingle());
+  return created ?? dataFrom(client.from('personal_expenses').select(personalFields)
+    .eq('owner_id', userId).eq('id', id).single());
+}
+
+export function saveGroupExpense(client, groupId, expense) {
+  return dataFrom(client.rpc('save_group_expense', {
+    p_group_id: groupId,
+    p_id: expense.id,
+    p_payer_id: expense.payer,
+    p_description: expense.description,
+    p_amount_paise: expense.amount,
+    p_split_method: expense.mode.toLowerCase(),
+    p_spent_on: expense.spentOn,
+    p_expected_updated_at: expense.updatedAt ?? null,
+    p_shares: expense.shares.map(share => ({
+      member_id: share.member,
+      amount_paise: share.amount,
+      percentage_basis_points: expense.mode === 'Percent' ? parseMoney(expense.values[share.member]) : null,
+    })),
+  }));
+}
+
+export function watchLedger(client, { userId, groupId }, refresh, onStatus) {
+  const topic = groupId ? `split-dog:group:${groupId}` : `split-dog:personal:${userId}`;
+  let active = true;
+  let timer;
+  function scheduleRefresh() {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (active) refresh(); }, 100);
+  }
+  const channel = client.channel(topic, { config: { private: true } })
+    .on('broadcast', { event: 'ledger_changed' }, scheduleRefresh)
+    .subscribe((status, error) => {
+      if (!active) return;
+      if (status === 'SUBSCRIBED') scheduleRefresh();
+      onStatus?.(status, error);
+    });
+  return () => {
+    active = false;
+    clearTimeout(timer);
+    void client.removeChannel(channel);
+  };
+}
+
+export function readMonthlyRecap(client, month) {
+  return dataFrom(client.rpc('my_monthly_recap', { p_month: month }));
+}

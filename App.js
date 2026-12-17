@@ -554,6 +554,8 @@ function MenuItem({ title, onPress }) {
   </Pressable>;
 }
 
+const lastTabKey = 'split-dog-last-tab';
+
 function Ledger({ session, incomingInvite, clearInvite }) {
   const [guestUpi,setGuestUpi]=useState('');
   const [upiDraft,setUpiDraft]=useState('');
@@ -563,7 +565,20 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   useEffect(()=>{if(session)return;let live=true;AsyncStorage.getItem('split-dog-device-upi').then(v=>{if(live)setGuestUpi(v??'');}).catch(()=>{});return()=>{live=false;};},[]);
   const [groups, setGroups] = useState(null);
   const [active, setActive] = useState(null);
-  const [tab, setTab] = useState('Personal');
+  const [tab, setCurrentTab] = useState(null);
+  useEffect(() => {
+    let live = true;
+    AsyncStorage.getItem(lastTabKey)
+      .catch(() => null)
+      .then(saved => {
+        if (live) setCurrentTab(saved === 'Split' ? 'Split' : 'Personal');
+      });
+    return () => { live = false; };
+  }, []);
+  function setTab(next) {
+    setCurrentTab(next);
+    AsyncStorage.setItem(lastTabKey, next).catch(() => {});
+  }
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -604,7 +619,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     setDialog({ type: 'join', code: incomingInvite });
     clearInvite();
   }, [incomingInvite]);
-  if (loading) return <ActivityIndicator style={styles.safe} />;
+  if (loading || tab === null) return <ActivityIndicator style={styles.safe} />;
   if (!groups) return <SafeAreaView style={styles.safe}><View style={styles.content}>
     <Text accessibilityRole="alert" style={styles.error}>{error}</Text><Button title="Try again" onPress={load} />
   </View></SafeAreaView>;

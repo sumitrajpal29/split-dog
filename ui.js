@@ -19,8 +19,8 @@ export function Button({ title, onPress, secondary = false, disabled = false }) 
 
 export function CloseButton({ onPress }) {
   return <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onPress}
-    style={({ pressed }) => [styles.menuIcon, pressed && styles.pressed]}>
-    <Text style={styles.closeIcon}>×</Text>
+    style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}>
+    <Text style={styles.closeText}>Close</Text>
   </Pressable>;
 }
 
@@ -73,7 +73,8 @@ export const styles = StyleSheet.create({
   appBar: { paddingHorizontal: 20, paddingVertical: 8, borderBottomWidth: 1, borderColor: outline, backgroundColor: paper },
   menuIcon: { width: 44, height: 44, borderWidth: 1, borderColor: outline, borderRadius: 12, alignItems: 'center', justifyContent: 'center', gap: 4 },
   menuLine: { width: 16, height: 2, backgroundColor: ink, borderRadius: 1 },
-  closeIcon: { color: ink, fontSize: 28, lineHeight: 32, textAlign: 'center' },
+  closeButton: { minHeight: 44, paddingHorizontal: 18, borderRadius: 24, backgroundColor: wash, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  closeText: { color: green, fontSize: 14, fontWeight: '600' },
   tabBar: { paddingVertical: 8, paddingHorizontal: 12, borderTopWidth: 1, borderColor: outline, backgroundColor: paper },
   tab: { flex: 1, minHeight: 48, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
   tabSelected: { backgroundColor: wash },

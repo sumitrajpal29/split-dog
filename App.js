@@ -10,7 +10,7 @@ import { readMonthlyRecap, savePersonalExpense, watchLedger } from './ledgerStor
 
 import { reconcileReminders, saveDays, selectedDays, supportsReminders } from './cardReminders';
 
-import { money, dateFor, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
+import { money, dateFor, moneyId, today, Button, CloseButton, Chips, Dialog, Field, styles } from './ui';
 import { FinanceTools } from './FinanceTools';
 import { addGuestItem, guestItems, writeGuestEntry } from './guestStore';
 import { GuestImports, JoinGroup } from './GuestTransfers';
@@ -731,7 +731,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
         <SafeAreaView accessibilityViewIsModal style={styles.menuDrawer}>
           <ScrollView contentContainerStyle={styles.menuContent}>
             <View style={styles.row}><Text accessibilityRole="header" style={styles.heading}>Menu</Text>
-              <Button secondary title="Close" onPress={closeDialog} /></View>
+              <CloseButton onPress={closeDialog} /></View>
             {session && <>
               <MenuItem title="Add income" onPress={() => openDialog('income')} />
               <MenuItem title="Monthly recap & budget" onPress={() => openDialog('finance')} />

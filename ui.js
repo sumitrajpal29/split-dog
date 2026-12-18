@@ -17,6 +17,13 @@ export function Button({ title, onPress, secondary = false, disabled = false }) 
   ]}><Text style={[styles.buttonText, secondary && styles.secondaryText]}>{title}</Text></Pressable>;
 }
 
+export function CloseButton({ onPress }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onPress}
+    style={({ pressed }) => [styles.menuIcon, pressed && styles.pressed]}>
+    <Text style={styles.closeIcon}>×</Text>
+  </Pressable>;
+}
+
 export function Chips({ choices, selected, onSelect }) {
   return <View style={styles.wrap}>{choices.map(({ id, label }) => (
     <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: selected.includes(id) }}
@@ -39,7 +46,7 @@ export function Dialog({ title, onClose, children }) {
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView style={styles.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-          <View style={styles.row}><Text style={styles.heading}>{title}</Text><Button title="Cancel" secondary onPress={onClose} /></View>
+          <View style={styles.row}><Text style={styles.heading}>{title}</Text><CloseButton onPress={onClose} /></View>
           {children}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -66,6 +73,7 @@ export const styles = StyleSheet.create({
   appBar: { paddingHorizontal: 20, paddingVertical: 8, borderBottomWidth: 1, borderColor: outline, backgroundColor: paper },
   menuIcon: { width: 44, height: 44, borderWidth: 1, borderColor: outline, borderRadius: 12, alignItems: 'center', justifyContent: 'center', gap: 4 },
   menuLine: { width: 16, height: 2, backgroundColor: ink, borderRadius: 1 },
+  closeIcon: { color: ink, fontSize: 28, lineHeight: 32, textAlign: 'center' },
   tabBar: { paddingVertical: 8, paddingHorizontal: 12, borderTopWidth: 1, borderColor: outline, backgroundColor: paper },
   tab: { flex: 1, minHeight: 48, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
   tabSelected: { backgroundColor: wash },

@@ -4,7 +4,7 @@ import { enqueueExpense, flushExpenses, pendingExpenses } from './expenseQueue';
 import { supabase } from './supabaseClient';
 import { invitationLink } from './invitations';
 import { parseMoney, splitAmount, suggestPayments } from './ledger';
-import { listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
+import { deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
 import { money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
 async function request(query) {
@@ -37,16 +37,16 @@ function cleaned(tags) {
   return Object.fromEntries(Object.entries(tags).map(([k,v]) => [k,v.trim().toLowerCase().replace(/\s+/g,'_') || null]));
 }
 
-export function QuickAdd({ userId, group, original, initialMode = 'Personal', deviceGroups = [], onLocal, onSaved, onClose }) {
+export function QuickAdd({ userId, group, original, onPersonalChange, initialMode = 'Personal', deviceGroups = [], onLocal, onSaved, onClose }) {
   const [mode, setMode] = useState(group ? 'Split' : initialMode);
   const [description, setDescription] = useState(original?.description??'');
-  const [amount, setAmount] = useState(original?(original.amount_paise/100).toFixed(2):'');
-  const [date,setDate] = useState(original?.spent_on??today());
+  const [amount, setAmount] = useState(original?((original.amount_paise ?? original.amount)/100).toFixed(2):'');
+  const [date,setDate] = useState(original?.spent_on??original?.spentOn??today());
   const [names,setNames] = useState('');
   const [method,setMethod] = useState(original?({equal:'Equal',percent:'Percent',exact:'Exact'})[original.split_method]:'Equal');
   const [values,setValues] = useState(()=>Object.fromEntries((original?.expense_shares??[]).map(s=>[s.member_id,
     ((original.split_method==='percent'?s.percentage_basis_points:s.amount_paise)/100).toFixed(2)])));
-  const [included,setIncluded]=useState(original?.expense_shares.map(s=>s.member_id)??null);
+  const [included,setIncluded]=useState(original?.expense_shares?.map(s=>s.member_id)??null);
   const [savedGroups,setSavedGroups]=useState([]);
   const [chosen,setChosen]=useState(null);
   useEffect(()=>{let alive=true;if(!group&&userId)listGroups(supabase).then(gs=>{if(alive)setSavedGroups(gs.filter(g=>g.kind==='named'));}).catch(()=>{});return()=>{alive=false;};},[userId,group?.id]);
@@ -56,9 +56,12 @@ export function QuickAdd({ userId, group, original, initialMode = 'Personal', de
     ? { ...named, members: named.group_members.map(member => ({ ...member, name: member.display_name })) }
     : named);
   const [payer,setPayer] = useState(original?.payer_id??null);
-  const [tags,setTags] = useState({});
+  const [tags,setTags] = useState(original && !group ? {
+    category: original.category ?? '', mood: original.mood ?? '',
+    paymentMedium: original.payment_medium ?? original.paymentMedium ?? '',
+  } : {});
   const [detail,setDetail] = useState(false);
-  const [account,setAccount]=useState(null);
+  const [account,setAccount]=useState(original?.account_id ?? original?.accountId ?? null);
   const [accounts,setAccounts]=useState([]);
   useEffect(()=>{let active=true;if(userId)supabase.from('money_accounts').select('id,name').eq('owner_id',userId).then(({data})=>{if(active)setAccounts(data??[]);});return()=>{active=false;};},[userId]);
   const [entryId] = useState(moneyId);
@@ -76,7 +79,8 @@ export function QuickAdd({ userId, group, original, initialMode = 'Personal', de
   const participants=members.filter(m=>!included||included.includes(m.id));
   let shares;
   try { shares = splitAmount(total,method,participants.map(m=>m.id),values); } catch {}
-  const { error,busy,run } = useSave();
+  const operation = useSave();
+  const { error,busy,run } = operation;
   async function save() {
     if (!description.trim() || !Number.isSafeInteger(total) || total<=0 || total>1000000000) throw Error('Enter a description and an amount up to ₹1,00,00,000.');
     const parsed=new Date(date+'T00:00:00Z');
@@ -85,6 +89,13 @@ export function QuickAdd({ userId, group, original, initialMode = 'Personal', de
     if (Object.values(details).some(v=>v && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(v))) throw Error('Use letters, digits, spaces or hyphens for private details.');
     if (mode==='Personal') {
       const entry = {id:entryId,description:description.trim(),amount:total,spentOn:date,accountId:account};
+      if (original) {
+        const changes = { ...entry, ...details, id: original.id };
+        if (userId) await savePersonalExpense(supabase, userId, { ...changes, updatedAt: original.updated_at });
+        else await onPersonalChange(original, changes);
+        onClose();
+        return;
+      }
       if (!userId) { await onLocal({...entry,...details,kind:'personal'}); return; }
       await enqueueExpense(userId,{mode,entry,details});
     } else {
@@ -100,8 +111,8 @@ export function QuickAdd({ userId, group, original, initialMode = 'Personal', de
     onSaved?.(mode);
     onClose();
   }
-  return <Dialog title={group?.name ?? (mode === 'Split' ? 'Add split' : 'Add expense')} onClose={()=>{if(!busy)onClose();}}>
-    {!group && <Chips choices={['Personal','Split'].map(id=>({id,label:id}))} selected={[mode]} onSelect={setMode} />}
+  return <Dialog title={original ? "Edit expense" : group?.name ?? (mode === 'Split' ? 'Add split' : 'Add expense')} onClose={()=>{if(!busy)onClose();}}>
+    {!group && !original && <Chips choices={['Personal','Split'].map(id=>({id,label:id}))} selected={[mode]} onSelect={setMode} />}
     <Field label="Amount (₹)" numeric value={amount} onChangeText={setAmount} />
       <Field label="Description" value={description} onChangeText={setDescription} placeholder="Lunch" />
       <Field label="Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
@@ -116,12 +127,18 @@ export function QuickAdd({ userId, group, original, initialMode = 'Personal', de
         {method!=='Equal' && participants.map(m=><Field key={m.id} numeric label={m.name+(method==='Exact'?' (₹)':' (%)')} value={values[m.id] ?? ''} onChangeText={v=>setValues({...values,[m.id]:v})} />)}
         {shares && <Text style={styles.small}>{shares.map((s,i)=>participants[i].name+' '+money(s.amount)).join(' · ')}</Text>}
       </>}
-      {(userId || mode==='Personal') && !original && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
+      {(mode==='Personal' || (userId && !original)) && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
         {detail && <><TagFields tags={tags} onChange={setTags} />
           {(mode==='Personal'||paidBy===self)&&accounts.length>0&&<><Text style={styles.label}>Payment account</Text>
           <Chips choices={[{id:null,label:'Untracked'},...accounts.map(a=>({id:a.id,label:a.name}))]} selected={[account]} onSelect={setAccount}/></>}</>}</>}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <Button title={busy?'Saving…':!userId?'Save on this device':mode==='Personal'?'Save personal expense':'Save split'} disabled={busy} onPress={()=>run(save)} />
+      <Button title={busy?'Saving…':original?'Save changes':!userId?'Save on this device':mode==='Personal'?'Save personal expense':'Save split'} disabled={busy} onPress={()=>run(save)} />
+    {original && <DeleteExpense operation={operation} entry={original} shared={!!group} onDelete={async () => {
+      if (group) await deleteGroupExpense(supabase, group.id, original);
+      else if (userId) await deletePersonalExpense(supabase, userId, original);
+      else await onPersonalChange(original, null);
+      onClose();
+    }} />}
   </Dialog>;
 }
 
@@ -251,7 +268,7 @@ function CloudDetail({ userId,group: initialGroup,onClose }) {
         title={member(p.from)+' → '+member(p.to)+' · '+money(p.amount)} onPress={()=>setPay(p)} />)}
       <Text style={styles.section}>Activity</Text>
       {[...data.expenses.all,...data.payments.all].sort((a,b)=>b.created_at.localeCompare(a.created_at)).map(e=><View key={e.id} style={styles.card}><Text style={styles.body}>
-        {e.description ?? 'Repayment'} · {money(e.amount_paise)} · {e.spent_on ?? e.created_at.slice(0,10)}</Text>{e.description && <><Button secondary title="Edit expense" onPress={()=>setAdd(e)} /><Button secondary title="My private details" onPress={()=>setNote(e)} /></>}</View>)}
+        {e.description ?? 'Repayment'} · {money(e.amount_paise)} · {e.spent_on ?? e.created_at.slice(0,10)}</Text>{e.description && <><Button secondary title="Edit or delete" onPress={()=>setAdd(e)} /><Button secondary title="My private details" onPress={()=>setNote(e)} /></>}</View>)}
       {(data.expenses.more || data.payments.more) && <Button title="Older activity" secondary onPress={()=>setPages(n=>n+1)} />}
     </>}
   </Dialog>;
@@ -338,4 +355,55 @@ export function PendingSync({userId,onSynced}) {
   },[userId,revision,onSynced]);
   return count>0 ? <View style={styles.card}><Text style={styles.label}>{count} pending expense{count===1?'':'s'}</Text>
     {!!message&&<Text style={styles.small}>{message}</Text>}<Button title="Retry sync" secondary onPress={()=>setRevision(n=>n+1)}/></View> : null;
+}
+
+export function DeleteExpense({ entry, shared, onDelete, operation }) {
+  const [confirm, setConfirm] = useState(false);
+  const local = useSave();
+  const { busy, error, run } = operation ?? local;
+  if (!confirm) return <Button secondary disabled={busy} title="Delete expense" onPress={() => setConfirm(true)} />;
+  return <View style={styles.card}>
+    <Text style={styles.label}>Delete {entry.description} · {money(entry.amount_paise ?? entry.amount)}?</Text>
+    <Text style={styles.body}>{shared ? 'Balances will update for everyone. Repayments and history will remain.' : 'This cannot be undone.'}</Text>
+    {!operation && !!error && <Text style={styles.error}>{error}</Text>}
+    <Button secondary disabled={busy} title="Cancel" onPress={() => setConfirm(false)} />
+    <Button disabled={busy} title={busy ? 'Deleting…' : 'Confirm delete'} onPress={() => run(onDelete)} />
+  </View>;
+}
+
+function Snapshot({ item, label }) {
+  if (!item) return null;
+  return <View>
+    <Text style={styles.body}>{label}{item.description} · {money(item.amount)}</Text>
+    <Text style={styles.small}>{item.day} · Paid by {item.payer} · {item.method}</Text>
+    <Text style={styles.small}>{item.shares?.map(s => s.name + ' ' + money(s.amount)).join(' · ')}</Text>
+  </View>;
+}
+
+export function SplitHistory({ userId, groups, onClose }) {
+  const [rows, setRows] = useState(() => userId ? [] : groups.flatMap(group =>
+    (group.history ?? []).map(event => ({ ...event, groups: { name: group.name } })))
+    .sort((a,b) => b.happened_at - a.happened_at));
+  const [more, setMore] = useState(!!userId);
+  const { busy, error, run } = useSave();
+  function load() {
+    return run(async () => {
+      const page = await splitHistory(supabase, rows[rows.length - 1]?.id);
+      setRows([...rows, ...page]);
+      setMore(page.length === 30);
+    });
+  }
+  useEffect(() => { if (userId) void load(); }, []);
+  return <Dialog title="Split history" onClose={onClose}>
+    {rows.map((event, index) => <View key={event.id ?? index} style={styles.card}>
+      <Text style={styles.label}>{event.actor} {event.action} an expense · {event.groups?.name}</Text>
+      <Text style={styles.small}>{new Date(event.happened_at).toLocaleString()}</Text>
+      <Snapshot item={event.previous} label={event.current_entry ? 'Before · ' : ''} />
+      <Snapshot item={event.current_entry} label={event.previous ? 'After · ' : ''} />
+    </View>)}
+    {!more && !rows.length && <Text style={styles.body}>New split expenses, edits and deletions will appear here.</Text>}
+    {busy && <ActivityIndicator />}
+    {!!error && <Text style={styles.error}>{error}</Text>}
+    {more && !busy && <Button secondary title={error ? 'Retry' : 'Older changes'} onPress={load} />}
+  </Dialog>;
 }

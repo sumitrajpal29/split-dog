@@ -119,3 +119,20 @@ export function watchLedger(client, { userId, groupId }, refresh, onStatus) {
 export function readMonthlyRecap(client, month) {
   return dataFrom(client.rpc('my_monthly_recap', { p_month: month }));
 }
+
+export function deletePersonalExpense(client, userId, entry) {
+  return dataFrom(client.from('personal_expenses').delete().eq('owner_id', userId)
+    .eq('id', entry.id).eq('updated_at', entry.updated_at).select('id').single());
+}
+
+export function deleteGroupExpense(client, groupId, entry) {
+  return dataFrom(client.rpc('delete_group_expense', {
+    p_group: groupId, p_id: entry.id, p_version: entry.updated_at,
+  }));
+}
+
+export function splitHistory(client, before) {
+  let query = client.from('split_history').select('*,groups(name)').order('id', { ascending: false }).limit(30);
+  if (before) query = query.lt('id', before);
+  return dataFrom(query);
+}

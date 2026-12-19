@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Text, View } from 'react-native';
+import { QuickAdd } from './SplitFlows';
 import { supabase } from './supabaseClient';
 import { listPersonalExpenses, listRecentSplitShares, readMonthlyRecap, watchLedger } from './ledgerStore';
 import { Button, Dialog, money, styles, today } from './ui';
 
 export function PersonalHistory({ userId, onClose }) {
+  const [editing, setEditing] = useState(null);
   const [pages, setPages] = useState(1);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -29,12 +31,15 @@ export function PersonalHistory({ userId, onClose }) {
     const stop = watchLedger(supabase, {userId}, load);
     return () => { version++; stop(); };
   }, [userId, pages, retry]);
+  if (editing) return <QuickAdd userId={userId} original={editing}
+    onClose={() => { setEditing(null); setRetry(n => n + 1); }} />;
   return <Dialog title="Personal expenses" onClose={onClose}>
     {!!error && <><Text style={styles.error}>{error}</Text><Button title="Retry" onPress={()=>setRetry(n=>n+1)} /></>}
     {!result && !error && <ActivityIndicator />}
     {result?.rows.map(e => <View key={e.id} style={styles.card}>
       <Text style={styles.label}>{e.description}</Text>
       <Text style={styles.body}>{money(e.amount_paise)} · {e.spent_on}</Text>
+      <Button secondary title="Edit or delete" onPress={() => setEditing(e)} />
     </View>)}
     {result?.rows.length === 0 && <Text style={styles.body}>Your saved personal expenses will appear here.</Text>}
     {result?.more && <Button title="Older expenses" secondary onPress={()=>setPages(n=>n+1)} />}
@@ -43,7 +48,7 @@ export function PersonalHistory({ userId, onClose }) {
 
 const recentLimit = 5;
 
-export function PersonalOverview({ userId, items, revision, onAdd, onHistory }) {
+export function PersonalOverview({ userId, items, revision, onAdd, onEdit, onHistory }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -64,7 +69,7 @@ export function PersonalOverview({ userId, items, revision, onAdd, onHistory }) 
           amount: Number(recap.spending_paise),
           rows: [
             ...personal.items.slice(0, recentLimit).map(entry => ({
-              id: entry.id, description: entry.description, amount: Number(entry.amount_paise), day: entry.spent_on,
+              original: entry, id: entry.id, description: entry.description, amount: Number(entry.amount_paise), day: entry.spent_on,
             })),
             ...shared.map(entry => ({
               id: entry.id, description: entry.description, day: entry.spent_on, shared: true,
@@ -84,7 +89,7 @@ export function PersonalOverview({ userId, items, revision, onAdd, onHistory }) 
   }, [userId, revision, month, retry]);
 
   const deviceRows = userId ? [] : items.flatMap(item => {
-    if (item.kind === 'personal') return [{ id: item.id, description: item.description, amount: item.amount, day: item.spentOn }];
+    if (item.kind === 'personal') return [{ original: item, id: item.id, description: item.description, amount: item.amount, day: item.spentOn }];
     if (!item.members) return [];
     const self = item.self ?? item.members[0].id;
     return item.entries.filter(entry => entry.kind === 'expense').flatMap(entry => {
@@ -115,7 +120,10 @@ export function PersonalOverview({ userId, items, revision, onAdd, onHistory }) 
         <Text style={styles.label}>{row.description}</Text>
         <Text style={styles.small}>{row.day} · {row.shared ? 'Your share' : 'Personal'}</Text>
       </View>
-      <Text style={styles.label}>{money(row.amount)}</Text>
+      <View>
+        <Text style={styles.label}>{money(row.amount)}</Text>
+        {!row.shared && <Button secondary title="Edit or delete" onPress={() => onEdit(row.original)} />}
+      </View>
     </View>)}
     {userId && data && <Button title="Personal expense history" secondary onPress={onHistory} />}
   </>;

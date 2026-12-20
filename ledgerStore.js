@@ -27,11 +27,54 @@ export function listPersonalExpenses(client, userId, cursor) {
     'spent_on', cursor);
 }
 
-export function listRecentSplitShares(client, userId, limit) {
-  return dataFrom(client.from('expenses')
-    .select('id,description,spent_on,expense_shares!inner(amount_paise,group_members!inner(user_id))')
-    .eq('expense_shares.group_members.user_id', userId)
-    .order('spent_on', { ascending: false }).order('id', { ascending: false }).limit(limit));
+export async function spendingPage(client, userId, before) {
+  const personal = () => client.from('personal_expenses').select(personalFields).eq('owner_id', userId);
+  const shared = () => client.from('expenses')
+    .select('id,description,group_id,spent_on,updated_at,amount_paise,groups(name,created_by),shared_expense_notes(category),expense_shares!inner(amount_paise,group_members!inner(user_id))')
+    .eq('expense_shares.group_members.user_id', userId).gt('expense_shares.amount_paise', 0)
+    .eq('shared_expense_notes.owner_id', userId);
+
+  // Stop both streams at the same date. Finish that day before offering older entries.
+  function read(source, offset = 0) {
+    const query = source().order('spent_on', { ascending: false }).order('id');
+    if (source === shared) query.order('group_id');
+    if (before) query.lt('spent_on', before);
+    return dataFrom(query.range(offset, offset + pageSize));
+  }
+  const [personalRows, sharedRows] = await Promise.all([read(personal), read(shared)]);
+  const boundary = [personalRows, sharedRows].filter(rows => rows.length > pageSize)
+    .map(rows => rows[pageSize - 1].spent_on).sort().at(-1);
+  async function complete(source, rows) {
+    if (!boundary) return rows;
+    let batch = rows;
+    while (batch[pageSize]?.spent_on === boundary) {
+      batch = await read(source, rows.length);
+      rows.push(...batch);
+    }
+    return rows.filter(row => row.spent_on >= boundary);
+  }
+  const [entries, splits] = await Promise.all([complete(personal, personalRows), complete(shared, sharedRows)]);
+  const more = entries.length < personalRows.length || splits.length < sharedRows.length;
+  return {
+    rows: [
+      ...entries.map(original => ({ original, id: original.id, description: original.description,
+        day: original.spent_on, category: original.category, amount: Number(original.amount_paise) })),
+      ...splits.map(original => ({ original, id: original.id, description: original.description,
+        day: original.spent_on, shared: true, category: original.shared_expense_notes[0]?.category,
+        group: { id: original.group_id, name: original.groups.name, creator: original.groups.created_by, members: [] },
+        amount: Number(original.expense_shares[0].amount_paise) })),
+    ],
+    before: more ? boundary : null,
+  };
+}
+
+// The feed contains only the viewer's share. Editing needs every participant.
+export async function splitForEdit(client, group, original) {
+  const [entry, members] = await Promise.all([
+    dataFrom(client.from('expenses').select(groupFields).eq('group_id', group.id).eq('id', original.id).single()),
+    dataFrom(client.from('group_members').select('id,user_id,display_name').eq('group_id', group.id)),
+  ]);
+  return { entry, group: { ...group, members: members.map(m => ({ ...m, name: m.display_name })) } };
 }
 
 export function listGroups(client) {

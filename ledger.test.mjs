@@ -94,3 +94,51 @@ test('native presses and scaled web clicks open the same category directly', () 
   });
   assert.equal(pressedSlice(slices, { locationX: 0, locationY: 0 }, 100), undefined);
 });
+
+import { deviceSpending, spendingDays } from './spending.js';
+import { spendingPage } from './ledgerStore.js';
+
+test('device spending groups individual shares with personal entries by day', () => {
+  const spend = { id: 'a', kind: 'expense', spentOn: '2026-02-12', category: 'food',
+    description: 'Lunch', amount: 800, shares: [{ member: 'me', amount: 300 }] };
+  const group = { id: 'g', name: 'Work', members: [{ id: 'other' }, { id: 'me' }], self: 'me',
+    entries: [spend, { ...spend, id: 'b', spentOn: '2026-02-13' }, { kind: 'repayment' },
+      { ...spend, shares: [{ member: 'other', amount: 800 }] }, { ...spend, shares: [{ member: 'me', amount: 0 }] }] };
+  const personal = { kind: 'personal', id: 'p', amount: 150, spentOn: spend.spentOn };
+  const days = spendingDays(deviceSpending([personal, group]));
+  assert.deepEqual(days.map(([day, items]) => [day, items.length]), [['2026-02-13', 1], ['2026-02-12', 2]]);
+  const row = days[1][1][1];
+  assert.equal(row.group, group);
+  assert.equal(row.original, spend);
+  assert.equal(row.amount, 300);
+  assert.equal(row.category, 'food');
+});
+
+test('combined spending pages finish a busy day without losing older split or personal entries', async () => {
+  const day = '2026-02-12';
+  const older = '2026-02-11';
+  const personal = [{ id: 'p', spent_on: day, amount_paise: 100 }, { id: 'q', spent_on: older, amount_paise: 40 }];
+  const shared = Array.from({ length: 33 }, (_, i) => ({
+    id: String(i), spent_on: i < 32 ? day : older, group_id: 'g', groups: { name: 'Trips' },
+    amount_paise: 900, expense_shares: [{ amount_paise: '350' }], shared_expense_notes: [{ category: 'travel' }],
+  }));
+  const client = { from(table) {
+    let rows = table === 'expenses' ? shared : personal;
+    return {
+      select() { return this; }, order() { return this; }, gt() { return this; },
+      eq(key, value) { if (key === 'spent_on') rows = rows.filter(e => e.spent_on === value); return this; },
+      lt(key, value) { rows = rows.filter(e => e[key] < value); return this; },
+      limit(n) { return { data: rows.slice(0, n) }; },
+      range(start, end) { return { data: rows.slice(start, end + 1) }; },
+    };
+  } };
+  const first = await spendingPage(client, 'me');
+  assert.equal(first.rows.length, 33);
+  assert.equal(first.before, day);
+  assert.equal(first.rows[1].amount, 350);
+  assert.equal(first.rows[1].group.name, 'Trips');
+  assert.equal(first.rows[1].category, 'travel');
+  const second = await spendingPage(client, 'me', first.before);
+  assert.deepEqual(second.rows.map(row => row.id), ['q', '32']);
+  assert.equal(second.before, null);
+});

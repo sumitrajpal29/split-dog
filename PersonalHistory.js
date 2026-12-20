@@ -1,9 +1,9 @@
-import { categoryLabel, deviceCategories } from './categories';
+import { categoryLabel, deviceCategories, categoryKey, pieSlices, sliceAt } from './categories';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, Text, View } from 'react-native';
 import { QuickAdd } from './SplitFlows';
 import { supabase } from './supabaseClient';
-import { listPersonalExpenses, listRecentSplitShares, readMonthlyRecap, watchLedger } from './ledgerStore';
+import { categoryExpenses, listPersonalExpenses, listRecentSplitShares, readMonthlyRecap, watchLedger } from './ledgerStore';
 import { Button, Dialog, money, styles, today } from './ui';
 
 export function PersonalHistory({ userId, onClose }) {
@@ -49,7 +49,7 @@ export function PersonalHistory({ userId, onClose }) {
 
 const recentLimit = 5;
 
-export function PersonalOverview({ analytics, onClose, userId, items, revision, onAdd, onEdit, onHistory }) {
+export function PersonalOverview({ chart, analytics, onClose, userId, items, revision, onAdd, onEdit, onHistory }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -111,7 +111,7 @@ export function PersonalOverview({ analytics, onClose, userId, items, revision, 
       {error ? <><Text style={styles.error}>{error}</Text>
         <Button title="Retry" onPress={() => setRetry(n => n + 1)} /></>
         : amount == null ? <ActivityIndicator />
-        : <CategoryChart total={amount} categories={userId ? data.categories : deviceCategories(deviceRows, month)} />}
+        : <CategoryChart chart={chart} userId={userId} month={month} deviceRows={deviceRows} total={amount} categories={userId ? data.categories : deviceCategories(deviceRows, month)} />}
     </Dialog>}
     <View style={styles.summary}>
       <View style={styles.row}><Text style={styles.label}>Spent this month</Text><Text style={styles.small}>{monthLabel}</Text></View>
@@ -144,31 +144,103 @@ function deviceDate(timestamp) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
 }
 
-function CategoryChart({ total, categories }) {
+const palette = ['#137965', '#d88429', '#5466c2', '#c64d70', '#1886a1', '#8661a6', '#849633'];
+
+function SpendingPie({ slices, onSelect }) {
+  const radius = 100;
+  const disk = { width: radius * 2, height: radius * 2 };
+  // Clip a rotating semicircle to the right half. Each piece spans at most 180°.
+  return <Pressable accessible={false} style={{ ...disk, alignSelf: 'center' }} onPress={({ nativeEvent }) => {
+    const x = nativeEvent.locationX - radius;
+    const y = nativeEvent.locationY - radius;
+    if (Math.hypot(x, y) <= radius) onSelect(sliceAt(slices, x, y));
+  }}>
+    <View pointerEvents="none" style={disk}>
+      {slices.map(({ start, end }, index) => {
+        const parts = end - start > 180 ? [start, start + 180] : [start];
+        return parts.map(angle => <View key={angle} style={{ ...disk, position: 'absolute', transform: [{ rotate: angle + 'deg' }] }}>
+          <View style={{ marginLeft: radius, width: radius, height: radius * 2, overflow: 'hidden' }}>
+            <View style={{ ...disk, marginLeft: -radius, transform: [{ rotate: Math.min(180, end - angle) + 'deg' }] }}>
+              <View style={{ width: radius, height: radius * 2, borderTopLeftRadius: radius,
+                borderBottomLeftRadius: radius, backgroundColor: palette[index % palette.length] }} />
+            </View>
+          </View>
+        </View>);
+      })}
+    </View>
+  </Pressable>;
+}
+
+function SpendingList({ userId, month, deviceRows, category }) {
+  const [entries, setEntries] = useState(null);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    categoryExpenses(supabase, userId, month, category)
+      .then(rows => { if (active) setEntries(rows); })
+      .catch(issue => { if (active) setError(issue.message || 'Could not load expenses.'); });
+    return () => { active = false; };
+  }, [userId, month, category, retry]);
+  const rows = userId ? entries : deviceRows.filter(row => row.day?.startsWith(month)
+    && row.amount > 0 && categoryKey(row.category) === category);
+  if (error) return <>
+    <Text style={styles.error}>{error}</Text>
+    <Button title="Retry" onPress={() => { setError(''); setRetry(n => n + 1); }} />
+  </>;
+  if (!rows) return <ActivityIndicator />;
+  return <>
+    <View style={styles.summary}>
+      <Text style={styles.label}>{categoryLabel(category)}</Text>
+      <Text style={styles.summaryAmount}>{money(rows.reduce((sum, row) => sum + row.amount, 0))}</Text>
+    </View>
+    {!rows.length && <Text style={styles.body}>No expenses in this category.</Text>}
+    {[...rows].sort((a, b) => b.day.localeCompare(a.day)).map(row =>
+      <View key={String(!!row.shared) + row.id} style={styles.card}>
+        <View style={styles.row}>
+          <Text style={[styles.label, styles.flex]}>{row.description}</Text>
+          <Text style={styles.label}>{money(row.amount)}</Text>
+        </View>
+        <Text style={styles.small}>{row.day} · {row.shared ? 'Your split share' : 'Personal'}</Text>
+      </View>)}
+  </>;
+}
+
+function CategoryChart({ total, categories, chart, userId, month, deviceRows }) {
+  const [selected, setSelected] = useState(null);
   const rows = categories.filter(row => Number(row.amount_paise) > 0)
     .sort((a, b) => b.amount_paise - a.amount_paise);
   const shared = rows.reduce((sum, row) => sum + Number(row.split_paise), 0);
+  if (selected) return <>
+    <Button secondary title="‹ All categories" onPress={() => setSelected(null)} />
+    <SpendingList userId={userId} month={month} category={selected.category} deviceRows={deviceRows} />
+  </>;
   if (!total) return <Text style={styles.body}>No spending this month yet.</Text>;
+  const pie = chart === 'Pie';
   return <>
     <View style={styles.summary}>
       <Text style={styles.summaryAmount}>{money(total)}</Text>
       <Text style={styles.body}>Includes {money(shared)} as your share of splits</Text>
     </View>
-    {rows.map(row => {
+    {pie && <SpendingPie slices={pieSlices(rows, total)} onSelect={setSelected} />}
+    <Text style={styles.small}>Tap a category to see expenses.</Text>
+    {rows.map((row, index) => {
       const amount = Number(row.amount_paise);
       const split = Number(row.split_paise);
       const percent = amount / total * 100;
-      return <View key={row.category ?? ''} style={styles.card}>
+      return <Pressable key={row.category ?? ''} accessibilityRole="button" onPress={() => setSelected(row)} style={styles.card}>
         <View style={styles.row}>
+          {pie && <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: palette[index % palette.length] }} />}
           <Text style={[styles.label, styles.flex]}>{categoryLabel(row.category)}</Text>
-          <Text style={styles.label}>{money(amount)}</Text>
+          <Text style={styles.label}>{money(amount)} ›</Text>
         </View>
-        <View style={{ height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#e2ebe7' }}>
+        {!pie && <View style={{ height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#e2ebe7' }}>
           <View style={{ width: percent + '%', height: 12, borderRadius: 6, backgroundColor: '#137965' }} />
-        </View>
+        </View>}
         <Text style={styles.small}>{percent < 0.1 ? '<0.1' : +percent.toFixed(1)}% of spending
           {split > 0 ? ' · Your split share ' + money(split) : ''}</Text>
-      </View>;
+      </Pressable>;
     })}
   </>;
 }

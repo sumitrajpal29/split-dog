@@ -1,5 +1,5 @@
 import { CategoryField, rememberCategory } from './CategoryField';
-import { categoryKey } from './categories';
+import { categoryKey, tabs, visibleTabs } from './categories';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Clipboard, AppState, ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -562,6 +562,7 @@ function MenuItem({ title, onPress }) {
   </Pressable>;
 }
 
+const settingsKey = 'split-dog-display-settings';
 const lastTabKey = 'split-dog-last-tab';
 
 function Ledger({ session, incomingInvite, clearInvite }) {
@@ -574,18 +575,30 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   const [groups, setGroups] = useState(null);
   const [active, setActive] = useState(null);
   const [tab, setCurrentTab] = useState(null);
+  const [settings, setSettings] = useState({});
+  const visible = visibleTabs(settings.hidden);
   useEffect(() => {
     let live = true;
-    AsyncStorage.getItem(lastTabKey)
-      .catch(() => null)
-      .then(saved => {
-        if (live) setCurrentTab(saved === 'Split' ? 'Split' : 'Personal');
-      });
+    AsyncStorage.multiGet([lastTabKey, settingsKey]).then(([[, saved], [, raw]]) => {
+      if (!live) return;
+      const prefs = JSON.parse(raw || '{}');
+      const allowed = visibleTabs(prefs.hidden);
+      setSettings(prefs);
+      setCurrentTab(allowed.includes(saved) ? saved : allowed[0]);
+    }).catch(() => { if (live) setCurrentTab(tabs[0]); });
     return () => { live = false; };
   }, []);
   function setTab(next) {
-    setCurrentTab(next);
-    AsyncStorage.setItem(lastTabKey, next).catch(() => {});
+    const target = visible.includes(next) ? next : visible[0];
+    setCurrentTab(target);
+    AsyncStorage.setItem(lastTabKey, target).catch(() => {});
+  }
+  function updateSettings(changes) {
+    const next = { ...settings, ...changes };
+    const allowed = visibleTabs(next.hidden);
+    if (!allowed.includes(tab)) selectTab(allowed[0]);
+    setSettings(next);
+    AsyncStorage.setItem(settingsKey, JSON.stringify(next)).catch(() => {});
   }
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
@@ -709,7 +722,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
           <Text accessibilityRole="header" style={styles.heading}>Personal</Text>
           <Button secondary title="Analytics" onPress={() => openDialog('analytics')} />
         </View>
-        {showPersonal && <PersonalOverview analytics={dialog?.type === 'analytics'} onClose={() => setDialog(null)}
+        {showPersonal && <PersonalOverview chart={settings.chart} analytics={dialog?.type === 'analytics'} onClose={() => setDialog(null)}
           userId={userId} items={available}
           revision={cloudVersion} onAdd={() => setDialog({ type: 'quick', mode: 'Personal' })}
           onEdit={entry => setDialog({ type: "editPersonal", entry })} onHistory={() => openDialog('personalHistory')} />}
@@ -733,13 +746,24 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     </ScrollView>
     <View style={styles.tabBar}>
       <View style={[styles.shellWidth, styles.row]}>
-        {['Personal', 'Split'].map(label => <Pressable key={label} accessibilityRole="tab"
+        {visible.map(label => <Pressable key={label} accessibilityRole="tab"
           accessibilityState={{ selected: tab === label }} onPress={() => selectTab(label)}
           style={[styles.tab, tab === label && styles.tabSelected]}>
           <Text style={[styles.tabLabel, tab === label && styles.tabLabelSelected]}>{label}</Text>
         </Pressable>)}
       </View>
     </View>
+    {dialog?.type === 'settings' && <Dialog title="Settings" onClose={closeDialog}>
+      <Text style={styles.section}>Analytics chart</Text>
+      <Chips choices={['Bar', 'Pie'].map(id => ({ id, label: id + ' chart' }))}
+        selected={[settings.chart ?? 'Bar']} onSelect={chart => updateSettings({ chart })} />
+      <Text style={styles.section}>Bottom tabs</Text>
+      <Text style={styles.small}>Choose which tabs appear on this device. Keep at least one selected.</Text>
+      <Chips choices={tabs.map(id => ({ id, label: id }))} selected={visible} onSelect={id => {
+        if (visible.length === 1 && visible.includes(id)) return;
+        updateSettings({ hidden: tabs.filter(tab => tab === id ? visible.includes(tab) : !visible.includes(tab)) });
+      }} />
+    </Dialog>}
     {dialog?.type === 'menu' && <Modal transparent animationType="fade" onRequestClose={closeDialog}>
       <View style={styles.menuBackdrop}>
         <Pressable accessibilityLabel="Close menu" accessibilityRole="button" onPress={closeDialog} style={styles.flex} />
@@ -752,6 +776,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
               <MenuItem title="Monthly recap & budget" onPress={() => openDialog('finance')} />
               <MenuItem title="Accounts, cards & loans" onPress={() => openDialog('money')} />
             </>}
+            <MenuItem title="Settings" onPress={() => openDialog('settings')} />
             <MenuItem title="New group" onPress={() => openDialog('group')} />
             <MenuItem title="Join by link or code" onPress={() => openDialog('join')} />
             <MenuItem title="Payment profile" onPress={() => {

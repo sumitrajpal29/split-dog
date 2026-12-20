@@ -1,3 +1,4 @@
+import { UserError, userMessage } from './errors.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Clipboard, Text, View } from 'react-native';
 import { supabase } from './supabaseClient';
@@ -32,7 +33,7 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
     setAccountError('');
     rows(supabase.from('money_accounts').select('id,name,kind').eq('owner_id', userId).eq('kind', 'bank').order('name'))
       .then(result => { if (active) setBankAccounts(result); })
-      .catch(issue => { if (active) setAccountError(issue.message || 'Could not load bank accounts.'); });
+      .catch(issue => { if (active) setAccountError(userMessage(issue, 'accounts')); });
     return () => { active = false; };
   }, [userId, needsAccounts, revision]);
   useEffect(()=>{
@@ -54,7 +55,7 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
           result.profile=await rows(supabase.from('payment_profiles').select('upi_id,share_with_participants').eq('owner_id',userId).maybeSingle());
         }
         if(alive&&ticket===version){setData(result);setError('');}
-      }catch(e){if(alive&&ticket===version)setError(e.message);}
+      }catch(e){if(alive&&ticket===version)setError(userMessage(e, 'finances'));}
     }
     void refresh();const stop=watchLedger(supabase,{userId},refresh);
     return()=>{alive=false;stop();};
@@ -70,7 +71,7 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
     <Chips choices={['Budget','Net worth','UPI'].map(id=>({id,label:id}))} selected={[tab]} onSelect={id=>{if(tab!==id){setData(null);setTab(id);}}}/>
     {['Budget','Net worth'].includes(tab)&&<><Field label={tab==='Budget'?'Month (enter any date)':'As of (YYYY-MM-DD)'} value={date} onChangeText={setDate}/>
       {date!==asOf&&<Button title="Show date" secondary onPress={()=>{if(validDate(date)){setAsOf(date);setError('');}else setError('Use YYYY-MM-DD.');}}/>}</>}
-    {!!error&&<><Text style={styles.error}>{error}</Text><Button title="Retry" secondary onPress={()=>setRevision(n=>n+1)}/></>}
+    {!!error&&<><Text accessibilityRole="alert" style={styles.error}>{error}</Text><Button title="Retry" secondary onPress={()=>setRevision(n=>n+1)}/></>}
     {!data&&!error&&<ActivityIndicator/>}
     {data?.recap&&tab==='Budget'&&<>
       <Text style={styles.heading}>{money(Number(data.recap.closing_paise))} remaining</Text>
@@ -114,6 +115,7 @@ function FinanceForm({userId,accounts,form,date,onClose,onSaved}) {
     lock.current=true;setBusy(true);setError('');
     try{
       if(action==='UPI'){
+        if (name.trim() && !/^[^\s@]+@[^\s@]+$/.test(name.trim())) throw new UserError('Enter a UPI ID such as name@bank.');
         if(!name.trim())await rows(supabase.from('payment_profiles').delete().eq('owner_id',userId));
         else await rows(supabase.from('payment_profiles').upsert({owner_id:userId,upi_id:name.trim(),share_with_participants:share}));
       }else if(reset){
@@ -121,16 +123,16 @@ function FinanceForm({userId,accounts,form,date,onClose,onSaved}) {
       }else{
         const negative=action==='Opening'&&amount.trim().startsWith('-');
         const units=parseMoney(negative?amount.trim().slice(1):amount)*(negative?-1:1);
-        if(!Number.isSafeInteger(units)||!validDate(day))throw Error('Enter a valid amount and date.');
+        if(!Number.isSafeInteger(units)||!validDate(day))throw new UserError('Enter a valid amount and date.');
         if(action==='Opening'){
           await rows(supabase.from('monthly_budget_overrides').upsert({owner_id:userId,month_start:month,opening_balance_paise:units}));
         }else if(action==='Income'){
-          if(!units||!name.trim())throw Error('Enter the income source and a positive amount.');
+          if(!units||!name.trim())throw new UserError('Enter the income source and a positive amount.');
           await rows(supabase.from('income_entries').upsert({id,description:name.trim(),amount_paise:units,received_on:day,account_id:bank},{ignoreDuplicates:true}));
         }else{
-          if(event!=='valuation'&&(!bank||units<=0))throw Error('Choose a bank account and a positive amount.');
+          if(event!=='valuation'&&(!bank||units<=0))throw new UserError('Choose a bank account and a positive amount.');
           if(action==='Holding'){
-            if(!name.trim())throw Error('Enter a holding name.');
+            if(!name.trim())throw new UserError('Enter a holding name.');
             await rows(supabase.from('holdings').upsert({id,name:name.trim(),kind},{ignoreDuplicates:true}));
           }
           await rows(supabase.from('holding_entries').upsert({id,holding_id:form.holding?.id??id,kind:event,
@@ -138,7 +140,7 @@ function FinanceForm({userId,accounts,form,date,onClose,onSaved}) {
         }
       }
       onSaved();
-    }catch(e){setError(e.message??'Could not save.');}
+    }catch(e){setError(userMessage(e, action === 'UPI' ? 'profile' : 'save'));}
     finally{lock.current=false;setBusy(false);}
   }
   return <Dialog title={form.holding?.name??action} onClose={()=>{if(!busy)onClose();}}>
@@ -152,7 +154,7 @@ function FinanceForm({userId,accounts,form,date,onClose,onSaved}) {
         choices={[...(action==='Income'?[{id:null,label:'Untracked'}]:[]),...accounts.filter(a=>a.kind==='bank').map(a=>({id:a.id,label:a.name}))]}
         selected={[bank]} onSelect={setBank}/></>}
     </>}
-    {!!error&&<Text style={styles.error}>{error}</Text>}
+    {!!error&&<Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button title="Save" disabled={busy} onPress={()=>save()}/>
     {action==='Opening'&&<Button secondary title="Restore automatic carryover" disabled={busy} onPress={()=>save(true)}/>}
   </Dialog>;

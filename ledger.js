@@ -1,3 +1,4 @@
+import { UserError } from './errors.js';
 export function parseMoney(value) {
   if (!/^\d+(\.\d{1,2})?$/.test(value.trim())) return NaN;
   const [whole, fraction = ''] = value.trim().split('.');
@@ -7,7 +8,7 @@ export function parseMoney(value) {
 
 export function splitAmount(total, mode, members, values) {
   if (!Number.isSafeInteger(total) || total <= 0 || !members.length) {
-    throw new Error('Enter a positive amount and select at least one person.');
+    throw new UserError('Enter a positive amount and select at least one person.');
   }
   if (mode === 'Equal') {
     const base = Math.floor(total / members.length);
@@ -16,7 +17,7 @@ export function splitAmount(total, mode, members, values) {
   const parts = members.map(member => parseMoney(values[member] ?? ''));
   const target = mode === 'Exact' ? total : 10000;
   if (parts.some(part => !Number.isSafeInteger(part)) || parts.reduce((sum, part) => sum + part, 0) !== target) {
-    throw new Error(mode === 'Exact' ? 'Shares must add up to the expense amount.' : 'Percentages must add up to 100.');
+    throw new UserError(mode === 'Exact' ? 'Shares must add up to the expense amount.' : 'Percentages must add up to 100%.');
   }
   if (mode === 'Exact') return members.map((member, index) => ({ member, amount: parts[index] }));
 

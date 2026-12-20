@@ -1,3 +1,4 @@
+import { UserError } from './errors.js';
 import { logChange, convertGuestPurchase, undoDeviceHistory } from './history.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -31,9 +32,9 @@ export function addGuestItem(item) {
 export function writeGuestEntry(id, entry, original) {
   return change(items => {
     const group = items.find(i => i.id === id && !i.claimedBy);
-    if (!group) throw Error('This group has moved to an account. Reopen your groups.');
+    if (!group) throw new UserError('This group has moved to an account. Reopen your groups.');
     const before = group.entries.find(e => e.id === (original ?? entry).id);
-    if (original && JSON.stringify(before) !== JSON.stringify(original)) throw Error('Expense changed. Refresh and try again.');
+    if (original && JSON.stringify(before) !== JSON.stringify(original)) throw new UserError('Expense changed. Refresh and try again.');
     const entries = !entry ? group.entries.filter(e => e !== before)
       : before ? group.entries.map(e => e === before ? entry : e) : [entry, ...group.entries];
     const history = (entry ?? before).kind === 'expense' ? logChange(group, before, entry) : group.history;
@@ -43,10 +44,10 @@ export function writeGuestEntry(id, entry, original) {
 
 // Reserve before sending. If the network fails, only this account can retry.
 export async function importGuestItem(id, owner, self, upload) {
-  if (!owner) throw Error('Sign in to import.');
+  if (!owner) throw new UserError('Sign in to import.');
   const items = await change(rows => {
     const item = rows.find(i => i.id === id);
-    if (!item || (item.claimedBy && item.claimedBy !== owner)) throw Error('Item unavailable. Refresh the list.');
+    if (!item || (item.claimedBy && item.claimedBy !== owner)) throw new UserError('Item unavailable. Refresh the list.');
     return rows.map(i => i === item ? { ...i, claimedBy: owner, claimSelf: i.self ?? self } : i);
   });
   // Undo snapshots can include deleted device entries and private details.
@@ -66,7 +67,7 @@ export function convertGuestExpense(original, target, entry, oneOff) {
 export function changeGuestPersonal(original, replacement) {
   return change(items => {
     const item = items.find(i => i.kind === 'personal' && i.id === original.id && !i.claimedBy);
-    if (!item || JSON.stringify(item) !== JSON.stringify(original)) throw Error('Expense changed. Refresh and try again.');
+    if (!item || JSON.stringify(item) !== JSON.stringify(original)) throw new UserError('Expense changed. Refresh and try again.');
     return replacement ? items.map(i => i === item ? { ...item, ...replacement } : i) : items.filter(i => i !== item);
   });
 }

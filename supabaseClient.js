@@ -1,3 +1,4 @@
+import { UserError } from './errors.js';
 import 'react-native-url-polyfill/auto';
 import './authCrypto';
 import { createClient } from '@supabase/supabase-js';
@@ -41,7 +42,7 @@ export function watchSession(onChange) {
 export async function clientForAccount(owner) {
   const { data: { session }, error } = await supabase.auth.getSession();
   if (error) throw error;
-  if (!owner || session?.user.id !== owner) throw Error('Sign in to the original account to continue.');
+  if (!owner || session?.user.id !== owner) throw new UserError('Sign in to the original account to continue.');
   return createClient(supabaseConfig.url, supabaseConfig.publishableKey, {
     accessToken: async () => session.access_token,
   });

@@ -265,3 +265,43 @@ test('conversion uses a single versioned write and unlinks an account if someone
   assert.equal(p_split.account_id,null);
   assert.equal(p_split.shares[0].percentage_basis_points,10000);
 });
+
+import { UserError, userMessage } from './errors.js';
+
+test('unexpected provider messages and sensitive details never reach the user', () => {
+  for (const issue of [null, undefined, 'secret-password', new Error('TypeError secret-password'),
+    { code: 'P0001', message: 'internal_fn secret-password', details: 'secret-password', hint: 'SQL' },
+    { message: 'violates constraint personal_expenses secret-password', code: '23514' },
+    { message: 'Failed to fetch https://private.test?token=secret-password' },
+    { message: 'Invalid or expired invitation secret-password' }]) {
+    const text = userMessage(issue, 'convert');
+    assert.doesNotMatch(text, /secret-password|SQL|P0001|internal_fn|TypeError|private.test|personal_expenses|23514/);
+    assert.ok(text.length > 10);
+  }
+  assert.match(userMessage(new Error('unhandled'), 'convert'), /Personal and Split/);
+  assert.match(userMessage({}, 'payment'), /balance/);
+  assert.match(userMessage({}, 'remove'), /deletion/);
+});
+
+test('trusted input validation retains exact guidance and external errors use safe messages', () => {
+  assert.equal(userMessage(new UserError('Choose a person.')), 'Choose a person.');
+  assert.notEqual(userMessage(new Error('Choose a person.')), 'Choose a person.');
+  assert.throws(() => splitAmount(100, 'Percent', ['a'], {a:'50'}), e => /100%/.test(userMessage(e)));
+  assert.throws(() => periodRange('Daily','2026-02-31'), e => /YYYY-MM-DD/.test(userMessage(e)));
+});
+
+test('common failures direct the user to the right recovery action', () => {
+  const cases = [
+    [{code:'PGRST301'}, /Sign in again/], [{status:403}, /access/], [{status:429}, /Wait/],
+    [{name:'QuotaExceededError'}, /storage/], [{code:'23505'}, /already exist/],
+    [{code:'PGRST116'}, /reopen/], [{code:'PGRST202'}, /temporarily unavailable/],
+    [{message:'Invalid or expired invitation'}, /new link/], [{message:'Balance has changed'}, /amount still owed/],
+    [{message:'This installment already has a recorded payment'}, /already be recorded/],
+    [{message:'Only the original owner can undo a conversion.'}, /person who converted/],
+    [{message:'Network request failed'}, /internet/],
+  ];
+  for (const [issue, expected] of cases) assert.match(userMessage(issue), expected);
+  assert.match(userMessage({code:'40001'}, 'undo'), /latest change/);
+  assert.match(userMessage({name:'AbortError'}, 'payment'), /balance/);
+  assert.match(userMessage({status:503}, 'convert'), /Personal and Split/);
+});

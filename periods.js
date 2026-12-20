@@ -1,3 +1,4 @@
+import { UserError } from './errors.js';
 export const periods = ['Daily', 'Weekly', 'Monthly', 'Annual', 'Custom'];
 const date = day => new Date(day + 'T00:00:00Z');
 const iso = value => value.toISOString().slice(0, 10);
@@ -9,7 +10,7 @@ export function validDay(day) {
 
 export function periodRange(type, anchor, end = anchor) {
   if (!validDay(anchor) || (type === 'Custom' && (!validDay(end) || end < anchor))) {
-    throw Error('Use valid YYYY-MM-DD dates with the start on or before the end.');
+    throw new UserError('Use valid YYYY-MM-DD dates with the start on or before the end.');
   }
   if (type === 'Custom') return { type, start: anchor, end };
   const d = date(anchor);
@@ -20,7 +21,7 @@ export function periodRange(type, anchor, end = anchor) {
   if (type === 'Weekly') {
     const start = step(anchor, -((d.getUTCDay() + 6) % 7));
     const last = step(start, 6);
-    if (!validDay(start) || !validDay(last)) throw Error('Week outside the supported date range.');
+    if (!validDay(start) || !validDay(last)) throw new UserError('Week outside the supported date range.');
     return { type, start, end: last };
   }
   return { type: 'Daily', start: anchor, end: anchor };

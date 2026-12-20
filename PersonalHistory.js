@@ -1,3 +1,4 @@
+import { userMessage } from './errors.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { periods, periodRange, adjacentPeriod, periodLabel } from './periods';
 import { deviceSpending } from './spending';
@@ -33,9 +34,9 @@ function Analytics({ userId, chart, deviceRows, onSpend, onClose, revision }) {
     supabase.rpc('spending_by_category', { p_start: range.start, p_end: range.end })
       .then(({ data, error }) => {
         if (!active) return;
-        if (error) setError(error.message);
+        if (error) setError(userMessage(error, 'analytics'));
         else { setCategories(data); setError(''); }
-      }, issue => { if (active) setError(issue.message); });
+      }, issue => { if (active) setError(userMessage(issue, 'analytics')); });
     return () => { active = false; };
   }, [range, retry, userId, revision]);
 
@@ -48,7 +49,7 @@ function Analytics({ userId, chart, deviceRows, onSpend, onClose, revision }) {
   }
   function apply() {
     try { show(periodRange(draft.type, draft.start, draft.end)); }
-    catch (issue) { setDraft({ ...draft, error: issue.message }); }
+    catch (issue) { setDraft({ ...draft, error: userMessage(issue, 'analytics') }); }
   }
   function move(direction) {
     try { show(adjacentPeriod(range, direction)); }
@@ -65,7 +66,7 @@ function Analytics({ userId, chart, deviceRows, onSpend, onClose, revision }) {
           value={draft.start} onChangeText={start => setDraft({ ...draft, start })} />
         {draft.type === 'Custom' && <Field label="End (YYYY-MM-DD)" value={draft.end}
           onChangeText={end => setDraft({ ...draft, end })} />}
-        {!!draft.error && <Text style={styles.error}>{draft.error}</Text>}
+        {!!draft.error && <Text accessibilityRole="alert" style={styles.error}>{draft.error}</Text>}
         <Button title="Show period" onPress={apply} />
         <Button secondary title="Cancel" onPress={() => setDraft(null)} />
       </View> : <View style={styles.row}>
@@ -77,7 +78,7 @@ function Analytics({ userId, chart, deviceRows, onSpend, onClose, revision }) {
         <IconButton icon="chevron-right" label="Next period" disabled={range.end >= '9999-12-31'}
           onPress={() => move(1)} />
       </View>}
-      {!draft && (error ? <><Text style={styles.error}>{error}</Text>
+      {!draft && (error ? <><Text accessibilityRole="alert" style={styles.error}>{error}</Text>
         <Button title="Retry" onPress={() => { setError(''); setRetry(n => n + 1); }} /></>
         : rows && <CategoryChart key={range.start + range.end} onSpend={onSpend} chart={chart} userId={userId}
           range={range} deviceRows={deviceRows} total={rows.reduce((sum, row) => sum + Number(row.amount_paise), 0)}
@@ -116,7 +117,7 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
         setData({ amount: Number(recap.spending_paise), rows, more: !!before });
         setError('');
       } catch (issue) {
-        if (ticket === version) setError(issue.message || 'Could not load spending.');
+        if (ticket === version) setError(userMessage(issue, 'spending'));
       } finally { if (ticket === version) setLoading(false); }
     }
     void refresh();
@@ -195,13 +196,13 @@ function SpendingList({ onSpend, userId, range, deviceRows, category }) {
     let active = true;
     categoryExpenses(supabase, userId, range, category)
       .then(rows => { if (active) setEntries(rows); })
-      .catch(issue => { if (active) setError(issue.message || 'Could not load expenses.'); });
+      .catch(issue => { if (active) setError(userMessage(issue, 'spending')); });
     return () => { active = false; };
   }, [userId, range, category, retry]);
   const rows = userId ? entries : deviceRows.filter(row => row.day >= range.start && row.day <= range.end
     && row.amount > 0 && categoryKey(row.category) === category);
   if (error) return <>
-    <Text style={styles.error}>{error}</Text>
+    <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
     <Button title="Retry" onPress={() => { setError(''); setRetry(n => n + 1); }} />
   </>;
   if (!rows) return <ActivityIndicator />;

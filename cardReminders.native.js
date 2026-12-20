@@ -1,3 +1,4 @@
+import { UserError } from './errors.js';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
@@ -25,7 +26,7 @@ export async function saveDays(userId, bill, days) {
     const [year, month, day] = bill.due_on.split('-').map(Number);
     const date = new Date(year, month - 1, day - offset, 9);
     if (date <= new Date()) {
-      if (date.toDateString() !== new Date().toDateString()) throw Error('Choose a reminder day that is today or later.');
+      if (date.toDateString() !== new Date().toDateString()) throw new UserError('Choose a reminder day that is today or later.');
       date.setTime(Date.now() + 5000);
     }
     desired.set(key + offset, { date, offset });
@@ -36,7 +37,7 @@ export async function saveDays(userId, bill, days) {
     });
     let permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) permission = await Notifications.requestPermissionsAsync();
-    if (!permission.granted) throw Error('Allow Split Dog notifications in device settings to enable reminders.');
+    if (!permission.granted) throw new UserError('Allow Split Dog notifications in device settings to enable reminders.');
   }
   const existing = (await pending()).filter(entry => entry.identifier.startsWith(key));
   for (const [identifier, { date, offset }] of desired) {

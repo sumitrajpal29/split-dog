@@ -1,3 +1,4 @@
+import { personalRow, shareRow } from './spending.js';
 import { parseMoney } from './ledger.js';
 
 const pageSize = 30;
@@ -56,14 +57,7 @@ export async function spendingPage(client, userId, before) {
   const [entries, splits] = await Promise.all([complete(personal, personalRows), complete(shared, sharedRows)]);
   const more = entries.length < personalRows.length || splits.length < sharedRows.length;
   return {
-    rows: [
-      ...entries.map(original => ({ original, id: original.id, description: original.description,
-        day: original.spent_on, category: original.category, amount: Number(original.amount_paise) })),
-      ...splits.map(original => ({ original, id: original.id, description: original.description,
-        day: original.spent_on, shared: true, category: original.shared_expense_notes[0]?.category,
-        group: { id: original.group_id, name: original.groups.name, creator: original.groups.created_by, members: [] },
-        amount: Number(original.expense_shares[0].amount_paise) })),
-    ],
+    rows: [...entries.map(personalRow), ...splits.map(shareRow)],
     before: more ? boundary : null,
   };
 }
@@ -71,7 +65,7 @@ export async function spendingPage(client, userId, before) {
 // The feed contains only the viewer's share. Editing needs every participant.
 export async function splitForEdit(client, group, original) {
   const [entry, members] = await Promise.all([
-    dataFrom(client.from('expenses').select(groupFields).eq('group_id', group.id).eq('id', original.id).single()),
+    dataFrom(client.from('expenses').select(groupFields + ',shared_expense_notes(category,payment_medium,mood)').eq('group_id', group.id).eq('id', original.id).single()),
     dataFrom(client.from('group_members').select('id,user_id,display_name').eq('group_id', group.id)),
   ]);
   return { entry, group: { ...group, members: members.map(m => ({ ...m, name: m.display_name })) } };
@@ -83,7 +77,7 @@ export function listGroups(client) {
 }
 
 export function listGroupExpenses(client, groupId, cursor) {
-  return page(client.from('expenses').select(groupFields).eq('group_id', groupId), 'spent_on', cursor);
+  return page(client.from('expenses').select(groupFields + ',shared_expense_notes(category)').eq('group_id', groupId), 'spent_on', cursor);
 }
 
 export function listRepayments(client, groupId, cursor) {
@@ -196,22 +190,31 @@ export async function categoryExpenses(client, userId, month, category) {
   }
   const [personal, shared, charges] = await Promise.all([
     collect(() => {
-      const query = client.from('personal_expenses').select('id,description,spent_on,amount_paise')
+      const query = client.from('personal_expenses').select(personalFields)
         .eq('owner_id', userId);
       return category == null ? query.is('category', null) : query.eq('category', category);
     }),
     collect(() => client.from('expenses')
-      .select('id,description,spent_on,expense_shares!inner(amount_paise,group_members!inner(user_id)),shared_expense_notes(category)')
+      .select('id,description,spent_on,updated_at,amount_paise,group_id,groups(name,created_by),expense_shares!inner(amount_paise,group_members!inner(user_id)),shared_expense_notes(category)')
       .eq('expense_shares.group_members.user_id', userId)
       .eq('shared_expense_notes.owner_id', userId)),
     category === 'loan_charges' ? collect(() => client.from('loan_installments')
       .select('id,paid_on,charges_paise').eq('owner_id', userId).gt('charges_paise', 0), 'paid_on') : [],
   ]);
   return [
-    ...personal.map(e => ({ ...e, day: e.spent_on, amount: Number(e.amount_paise) })),
+    ...personal.map(personalRow),
     ...shared.filter(e => (e.shared_expense_notes[0]?.category ?? null) === category)
-      .map(e => ({ id: e.id, day: e.spent_on, description: e.description, shared: true,
-        amount: Number(e.expense_shares[0].amount_paise) })).filter(e => e.amount > 0),
-    ...charges.map(e => ({ id: 'loan-' + e.id, day: e.paid_on, description: 'Loan charges', amount: Number(e.charges_paise) })),
+      .map(shareRow).filter(e => e.amount > 0),
+    ...charges.map(e => ({ id: 'loan-' + e.id, day: e.paid_on, description: 'Loan charges', category, amount: Number(e.charges_paise) })),
   ];
+}
+
+export function savePrivateDetails(client, userId, groupId, expenseId, details) {
+  const key = { owner_id: userId, group_id: groupId, expense_id: expenseId };
+  const notes = client.from('shared_expense_notes');
+  if (!details.category && !details.paymentMedium && !details.mood) {
+    return dataFrom(notes.delete().match(key));
+  }
+  return dataFrom(notes.upsert({ ...key, category: details.category,
+    payment_medium: details.paymentMedium, mood: details.mood }));
 }

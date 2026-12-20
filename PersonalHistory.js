@@ -1,14 +1,22 @@
-import { deviceSpending, spendingDays } from './spending';
+import { deviceSpending, personalRow } from './spending';
 import { categoryLabel, deviceCategories, categoryKey, pieSlices, pressedSlice } from './categories';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, Text, View } from 'react-native';
-import { QuickAdd } from './SplitFlows';
+import { ExpenseDays } from './ExpenseDays';
+import { QuickAdd, SpendingActions } from './SplitFlows';
 import { supabase } from './supabaseClient';
-import { categoryExpenses, listPersonalExpenses, spendingPage, readMonthlyRecap, watchLedger } from './ledgerStore';
+import { deletePersonalExpense, categoryExpenses, listPersonalExpenses, spendingPage, readMonthlyRecap, watchLedger } from './ledgerStore';
 import { Button, Dialog, money, styles, today } from './ui';
 
+export function PurchaseOptions({ userId, row, onClose }) {
+  const [editing, setEditing] = useState(false);
+  if (editing) return <QuickAdd userId={userId} original={row.original} onClose={onClose} />;
+  return <SpendingActions row={row} userId={userId} onClose={onClose} onEdit={() => setEditing(true)}
+    onDelete={async () => { await deletePersonalExpense(supabase, userId, row.original); onClose(); }} />;
+}
+
 export function PersonalHistory({ userId, onClose }) {
-  const [editing, setEditing] = useState(null);
+  const [selected, setSelected] = useState(null);
   const [pages, setPages] = useState(1);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -33,22 +41,16 @@ export function PersonalHistory({ userId, onClose }) {
     const stop = watchLedger(supabase, {userId}, load);
     return () => { version++; stop(); };
   }, [userId, pages, retry]);
-  if (editing) return <QuickAdd userId={userId} original={editing}
-    onClose={() => { setEditing(null); setRetry(n => n + 1); }} />;
+  if (selected) return <PurchaseOptions userId={userId} row={selected}
+    onClose={() => { setSelected(null); setRetry(n => n + 1); }} />;
   return <Dialog title="Personal expenses" onClose={onClose}>
     {!!error && <><Text style={styles.error}>{error}</Text><Button title="Retry" onPress={()=>setRetry(n=>n+1)} /></>}
     {!result && !error && <ActivityIndicator />}
-    {result?.rows.map(e => <View key={e.id} style={styles.card}>
-      <Text style={styles.label}>{e.description}</Text>
-      <Text style={styles.body}>{money(e.amount_paise)} · {e.spent_on}</Text>
-      <Button secondary title="Edit or delete" onPress={() => setEditing(e)} />
-    </View>)}
+    {result && <ExpenseDays rows={result.rows.map(personalRow)} onSpend={setSelected} />}
     {result?.rows.length === 0 && <Text style={styles.body}>Your saved personal expenses will appear here.</Text>}
     {result?.more && <Button title="Older expenses" secondary onPress={()=>setPages(n=>n+1)} />}
   </Dialog>;
 }
-
-const tag = { backgroundColor: '#eef1f4', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, maxWidth: '100%' };
 
 export function PersonalOverview({ chart, analytics, onClose, userId, items, revision, onAdd, onSpend, onHistory }) {
   const [data, setData] = useState(null);
@@ -99,7 +101,7 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
       {error ? <><Text style={styles.error}>{error}</Text>
         <Button title="Retry" onPress={() => setRetry(n => n + 1)} /></>
         : amount == null ? <ActivityIndicator />
-        : <CategoryChart chart={chart} userId={userId} month={month} deviceRows={deviceRows} total={amount} categories={userId ? data.categories : deviceCategories(deviceRows, month)} />}
+        : <CategoryChart onSpend={onSpend} chart={chart} userId={userId} month={month} deviceRows={deviceRows} total={amount} categories={userId ? data.categories : deviceCategories(deviceRows, month)} />}
     </Dialog>}
     <View style={styles.summary}>
       <View style={styles.row}><Text style={styles.label}>Spent this month</Text><Text style={styles.small}>{monthLabel}</Text></View>
@@ -112,24 +114,7 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
       <Button title="Retry" secondary onPress={() => setRetry(n => n + 1)} /></>}
     {userId && !data && !error && <ActivityIndicator />}
     {(!userId || data) && rows.length === 0 && <Text style={styles.small}>Your spending will appear here.</Text>}
-    {spendingDays(rows).map(([day, entries]) => <View key={day} style={styles.card}>
-      <Text style={styles.label}>{day ? new Date(day + 'T00:00:00').toLocaleDateString('en-IN',
-        { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : 'Unknown date'}</Text>
-      {entries.map(row => <Pressable key={(row.group?.id ?? 'personal') + ':' + row.id}
-        accessibilityRole="button" onPress={() => onSpend(row)} style={[styles.listRow, styles.row]}>
-        <View style={styles.flex}>
-          <Text style={styles.label}>{row.description}</Text>
-          <View style={[styles.wrap, { marginTop: 5 }]}>
-            {row.shared && <Text style={[styles.small, tag, { backgroundColor: '#d9f3e8' }]}>{row.group.name}</Text>}
-            <Text style={[styles.small, tag]}>{categoryLabel(row.category)}</Text>
-          </View>
-        </View>
-        <View style={{ alignItems: 'flex-end' }}>
-          <Text style={styles.label}>{money(row.amount)} ›</Text>
-          {row.shared && <Text style={styles.small}>Your share</Text>}
-        </View>
-      </Pressable>)}
-    </View>)}
+    <ExpenseDays rows={rows} onSpend={onSpend} />
     {userId && data?.more && <Button secondary title={loading ? 'Loading…' : 'Older spending'}
       disabled={loading} onPress={() => setPages(n => n + 1)} />}
     {userId && data && <Button title="Personal expense history" secondary onPress={onHistory} />}
@@ -163,7 +148,7 @@ function SpendingPie({ slices, onSelect }) {
   </Pressable>;
 }
 
-function SpendingList({ userId, month, deviceRows, category }) {
+function SpendingList({ onSpend, userId, month, deviceRows, category }) {
   const [entries, setEntries] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -188,25 +173,18 @@ function SpendingList({ userId, month, deviceRows, category }) {
       <Text style={styles.summaryAmount}>{money(rows.reduce((sum, row) => sum + row.amount, 0))}</Text>
     </View>
     {!rows.length && <Text style={styles.body}>No expenses in this category.</Text>}
-    {[...rows].sort((a, b) => b.day.localeCompare(a.day)).map(row =>
-      <View key={String(!!row.shared) + row.id} style={styles.card}>
-        <View style={styles.row}>
-          <Text style={[styles.label, styles.flex]}>{row.description}</Text>
-          <Text style={styles.label}>{money(row.amount)}</Text>
-        </View>
-        <Text style={styles.small}>{row.day} · {row.shared ? 'Your split share' : 'Personal'}</Text>
-      </View>)}
+    <ExpenseDays rows={rows} onSpend={onSpend} />
   </>;
 }
 
-function CategoryChart({ total, categories, chart, userId, month, deviceRows }) {
+function CategoryChart({ onSpend, total, categories, chart, userId, month, deviceRows }) {
   const [selected, setSelected] = useState(null);
   const rows = categories.filter(row => Number(row.amount_paise) > 0)
     .sort((a, b) => b.amount_paise - a.amount_paise);
   const shared = rows.reduce((sum, row) => sum + Number(row.split_paise), 0);
   if (selected) return <>
     <Button secondary title="‹ All categories" onPress={() => setSelected(null)} />
-    <SpendingList userId={userId} month={month} category={selected.category} deviceRows={deviceRows} />
+    <SpendingList onSpend={onSpend} userId={userId} month={month} category={selected.category} deviceRows={deviceRows} />
   </>;
   if (!total) return <Text style={styles.body}>No spending this month yet.</Text>;
   const pie = chart === 'Pie';

@@ -1,3 +1,6 @@
+import { ExpenseDays } from './ExpenseDays';
+import { groupActivity } from './spending';
+import { categoryLabel } from './categories';
 import { CategoryField, rememberCategory } from './CategoryField';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Clipboard, Pressable, Text, View } from 'react-native';
@@ -5,7 +8,7 @@ import { enqueueExpense, flushExpenses, pendingExpenses } from './expenseQueue';
 import { supabase } from './supabaseClient';
 import { invitationLink } from './invitations';
 import { parseMoney, splitAmount, suggestPayments } from './ledger';
-import { deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
+import { splitForEdit, savePrivateDetails, deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
 import { money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
 async function request(query) {
@@ -57,10 +60,14 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
     ? { ...named, members: named.group_members.map(member => ({ ...member, name: member.display_name })) }
     : named);
   const [payer,setPayer] = useState(original?.payer_id??null);
-  const [tags,setTags] = useState(original && !group ? {
-    category: original.category ?? '', mood: original.mood ?? '',
-    paymentMedium: original.payment_medium ?? original.paymentMedium ?? '',
-  } : {});
+  const note = group ? original?.shared_expense_notes?.[0] : original;
+  const [tags,setTags] = useState({
+    category: note?.category ?? '', mood: note?.mood ?? '',
+    paymentMedium: note?.payment_medium ?? note?.paymentMedium ?? '',
+  });
+  const sharedFields = JSON.stringify([description, amount, date, payer, method, included, values]);
+  const initialFields = useRef(sharedFields);
+  const savedTags = useRef(JSON.stringify(cleaned(tags)));
   const [detail,setDetail] = useState(false);
   const [account,setAccount]=useState(original?.account_id ?? original?.accountId ?? null);
   const [accounts,setAccounts]=useState([]);
@@ -82,6 +89,14 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
   try { shares = splitAmount(total,method,participants.map(m=>m.id),values); } catch {}
   const operation = useSave();
   const { error,busy,run } = operation;
+  async function saveNotes(details) {
+    const next = JSON.stringify(details);
+    if (savedTags.current === next) return false;
+    await savePrivateDetails(supabase, userId, group.id, original.id, details);
+    savedTags.current = next;
+    void rememberCategory(userId, details.category);
+    return true;
+  }
   async function save() {
     if (!description.trim() || !Number.isSafeInteger(total) || total<=0 || total>1000000000) throw Error('Enter a description and an amount up to ₹1,00,00,000.');
     const parsed=new Date(date+'T00:00:00Z');
@@ -101,12 +116,27 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
       if (!userId) { await onLocal({...entry,...details,kind:'personal'}); void rememberCategory(null, details.category); return; }
       await enqueueExpense(userId,{mode,entry,details});
     } else {
+      // A private-only edit must never rebalance a split or write group history.
+      if (original && sharedFields === initialFields.current) {
+        await saveNotes(details);
+        onClose();
+        return;
+      }
       if (members.length<2 || (!selectedGroup && new Set(members.map(m=>m.name.toLowerCase())).size!==members.length)) throw Error('Add at least one other person and use distinct names.');
       const entry={id:original?.id??entryId,updatedAt:original?.updated_at,kind:'expense',createdAt:Date.now(),description:description.trim(),spentOn:date,amount:total,
         payer:paidBy,mode:method,values,shares:splitAmount(total,method,participants.map(m=>m.id),values)};
       const ledger={id:groupId,name:entry.description,kind:'one_off',self,members,entries:[entry]};
       if (!userId) { entry.category = details.category; await (selectedGroup ? onLocal(entry, selectedGroup.id) : onLocal(ledger)); void rememberCategory(null, details.category); return; }
-      if(original){await saveGroupExpense(supabase,group.id,entry);onClose();return;}
+      if (original) {
+        const notesChanged = await saveNotes(details);
+        try { await saveGroupExpense(supabase, group.id, entry); }
+        catch (issue) {
+          if (notesChanged) throw Error('Private details saved. Split changes failed. ' + issue.message);
+          throw issue;
+        }
+        onClose();
+        return;
+      }
       await enqueueExpense(userId,{mode:'Split',entry,details,groupId:selectedGroup?.id??groupId,
         members:selectedGroup?null:members,self,accountId:paidBy===self?account:null});
     }
@@ -119,7 +149,8 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
     <Field label="Amount (₹)" numeric value={amount} onChangeText={setAmount} />
       <Field label="Description" value={description} onChangeText={setDescription} placeholder="Lunch" />
       <Field label="Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
-      {(!original || mode === 'Personal') && <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />}
+      {mode === 'Split' && userId && <Text style={styles.small}>Only you can see your category and private details.</Text>}
+      <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />
       {mode==='Split' && <>
         {!group && !!groupChoices.length && <Chips choices={[{id:null,label:'With people'},...groupChoices.map(g=>({id:g.id,label:g.name}))]} selected={[chosen]} onSelect={id=>{setChosen(id);setIncluded(null);setPayer(null);}} />}
         {!selectedGroup && <Field label="Split with" placeholder="Ravi, Ananya" maxLength={500} value={names} onChangeText={setNames} />}
@@ -131,9 +162,9 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
         {method!=='Equal' && participants.map(m=><Field key={m.id} numeric label={m.name+(method==='Exact'?' (₹)':' (%)')} value={values[m.id] ?? ''} onChangeText={v=>setValues({...values,[m.id]:v})} />)}
         {shares && <Text style={styles.small}>{shares.map((s,i)=>participants[i].name+' '+money(s.amount)).join(' · ')}</Text>}
       </>}
-      {(mode==='Personal' || (userId && !original)) && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
+      {(mode==='Personal' || userId) && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
         {detail && <><TagFields tags={tags} onChange={setTags} />
-          {(mode==='Personal'||paidBy===self)&&accounts.length>0&&<><Text style={styles.label}>Payment account</Text>
+          {(mode==='Personal'||(!original && paidBy===self))&&accounts.length>0&&<><Text style={styles.label}>Payment account</Text>
           <Chips choices={[{id:null,label:'Untracked'},...accounts.map(a=>({id:a.id,label:a.name}))]} selected={[account]} onSelect={setAccount}/></>}</>}</>}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       <Button title={busy?'Saving…':original?'Save changes':!userId?'Save on this device':mode==='Personal'?'Save personal expense':'Save split'} disabled={busy} onPress={()=>run(save)} />
@@ -230,7 +261,7 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
   const [pages,setPages]=useState(1);
   const [add,setAdd]=useState(false);
   const [pay,setPay]=useState(null);
-  const [note,setNote]=useState(null);
+  const [selected, setSelected] = useState(null);
   const [invite,setInvite]=useState('');
   const [showInvites,setShowInvites]=useState(false);
   const [loadError,setLoadError]=useState('');
@@ -256,7 +287,13 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
   const refresh=()=>{setAdd(false);setPay(null);setRevision(n=>n+1);};
   const member=id=>group.members.find(m=>m.id===id)?.name;
   if(add) return <QuickAdd original={add===true?null:add} userId={userId} group={group} onClose={refresh} />;
-  if(note) return <PrivateNote userId={userId} groupId={group.id} expense={note} onClose={()=>setNote(null)} />;
+  if (selected) return <SpendingActions userId={userId} row={selected} onClose={() => setSelected(null)}
+    onEdit={edit => { setSelected(null); setGroup(edit.group); setAdd(edit.entry); }}
+    onDelete={async () => {
+      await deleteGroupExpense(supabase, group.id, selected.original);
+      setSelected(null);
+      refresh();
+    }} />;
   if(pay) return <Settlement userId={userId} group={group} payment={pay} onClose={refresh} />;
   return <Dialog title={group.name} onClose={onClose}>
     <Button title="Add expense" onPress={()=>setAdd(true)} />
@@ -271,43 +308,34 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
       {suggestPayments(Object.fromEntries(data.balances.map(b=>[b.member_id,Number(b.balance_paise)]))).map(p=><Button key={p.from+p.to}
         title={member(p.from)+' → '+member(p.to)+' · '+money(p.amount)} onPress={()=>setPay(p)} />)}
       <Text style={styles.section}>Activity</Text>
-      {[...data.expenses.all,...data.payments.all].sort((a,b)=>b.created_at.localeCompare(a.created_at)).map(e=><View key={e.id} style={styles.card}><Text style={styles.body}>
-        {e.description ?? 'Repayment'} · {money(e.amount_paise)} · {e.spent_on ?? e.created_at.slice(0,10)}</Text>{e.description && <><Button secondary title="Edit or delete" onPress={()=>setAdd(e)} /><Button secondary title="My private details" onPress={()=>setNote(e)} /></>}</View>)}
+      <ExpenseDays rows={groupActivity(group, [...data.expenses.all, ...data.payments.all]
+        .sort((a, b) => b.created_at.localeCompare(a.created_at)), member)} onSpend={setSelected} />
       {(data.expenses.more || data.payments.more) && <Button title="Older activity" secondary onPress={()=>setPages(n=>n+1)} />}
     </>}
   </Dialog>;
 }
 
-export function PrivateNote({ userId, groupId, expense, onClose }) {
-  const [tags, setTags] = useState(null);
-  const [loadError, setLoadError] = useState('');
-  const { busy, error, run } = useSave();
-  useEffect(() => {
-    let active = true;
-    request(supabase.from('shared_expense_notes').select('category,payment_medium,mood')
-      .eq('owner_id', userId).eq('group_id', groupId).eq('expense_id', expense.id).maybeSingle())
-      .then(note => { if (active) setTags({ category: note?.category ?? '', paymentMedium: note?.payment_medium ?? '', mood: note?.mood ?? '' }); })
-      .catch(issue => { if (active) setLoadError(issue.message); });
-    return () => { active = false; };
-  }, [userId, groupId, expense.id]);
-  async function save() {
-    const details = cleaned(tags);
-    const key = { owner_id: userId, group_id: groupId, expense_id: expense.id };
-    if (Object.values(details).some(Boolean)) {
-      await request(supabase.from('shared_expense_notes').upsert({ ...key, category: details.category,
-        payment_medium: details.paymentMedium, mood: details.mood }));
-    } else {
-      await request(supabase.from('shared_expense_notes').delete().match(key));
-    }
-    void rememberCategory(userId, details.category);
-    onClose();
-  }
-  return <Dialog title="My private details" onClose={() => { if (!busy) onClose(); }}>
-    <Text style={styles.label}>{expense.description}</Text>
-    {tags && <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />}
-    {tags && <TagFields tags={tags} onChange={setTags} />}
-    {!!(loadError || error) && <Text style={styles.error}>{loadError || error}</Text>}
-    <Button title="Save details" disabled={!tags || busy} onPress={() => run(save)} />
+export function SpendingActions({ row, userId, onClose, onEdit, onOpenGroup, onDelete }) {
+  const operation = useSave();
+  const { busy, error, run } = operation;
+  const details = [row.original.payment_medium ?? row.original.paymentMedium, row.original.mood]
+    .filter(Boolean).map(categoryLabel).join(' · ');
+  return <Dialog title="Expense options" onClose={() => { if (!busy) onClose(); }}>
+    <View style={styles.card}>
+      <Text style={styles.label}>{row.description}</Text>
+      <Text style={styles.body}>{row.day} · {categoryLabel(row.category)}</Text>
+      {!!details && <Text style={styles.small}>{details}</Text>}
+      <Text style={styles.label}>{row.groupTotal ? 'Split total · ' : row.shared ? 'Your share · ' : ''}{money(row.amount)}</Text>
+      {row.shared && <Text style={styles.small}>Bill changes and deletion affect the group. Your category and notes stay private.</Text>}
+    </View>
+    {row.shared && onOpenGroup && <Button secondary disabled={busy} title={'Open ' + row.group.name} onPress={onOpenGroup} />}
+    <Button disabled={busy} title="Edit expense" onPress={() => run(async () => {
+      const edit = row.shared && userId ? await splitForEdit(supabase, row.group, row.original)
+        : { group: row.group, entry: row.original };
+      onEdit(edit);
+    })} />
+    <DeleteExpense entry={row.original} shared={row.shared} operation={operation} onDelete={onDelete} />
+    {!!error && <Text style={styles.error}>{error}</Text>}
   </Dialog>;
 }
 

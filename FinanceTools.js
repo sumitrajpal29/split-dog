@@ -1,3 +1,6 @@
+import { ExpenseDays } from './ExpenseDays';
+import { PurchaseOptions } from './PersonalHistory';
+import { personalRow } from './spending';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Clipboard, Text, View } from 'react-native';
 import { supabase } from './supabaseClient';
@@ -16,6 +19,7 @@ function validDate(value) {
 }
 
 export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addIncome = false}) {
+  const [purchase, setPurchase] = useState(null);
   const [tab,setTab]=useState(initialTab);
   const [asOf,setAsOf]=useState(today);
   const [date,setDate]=useState(today);
@@ -70,6 +74,8 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
     {accountError ? <><Text accessibilityRole="alert" style={styles.error}>{accountError}</Text>
       <Button title="Retry" onPress={() => setRevision(n => n + 1)} /></> : <ActivityIndicator />}
   </Dialog>;
+  if (purchase) return <PurchaseOptions userId={userId} row={purchase}
+    onClose={() => { setPurchase(null); setRevision(n => n + 1); }} />;
   if(form)return <FinanceForm userId={userId} accounts={accounts ?? bankAccounts ?? []} form={form} date={asOf} onClose={closeForm} onSaved={done}/>;
   return <Dialog title="My finances" onClose={onClose}>
     <Chips choices={['Budget','History','Net worth','UPI'].map(id=>({id,label:id}))} selected={[tab]} onSelect={id=>{if(tab!==id){setData(null);setTab(id);}}}/>
@@ -86,8 +92,7 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
       {data.income.map(i=><Text key={i.id} style={styles.small}>{i.received_on} · {i.description} · {money(i.amount_paise)}</Text>)}
     </>}
     {data?.entries&&tab==='History'&&<>{!data.entries.length&&<Text style={styles.body}>No personal purchases yet.</Text>}
-      {data.entries.map(e=><View key={e.id} style={styles.card}><Text style={styles.label}>{e.description} · {money(e.amount_paise)}</Text>
-        <Text style={styles.small}>{[e.spent_on,e.category,e.payment_medium,e.mood].filter(Boolean).join(' · ')}</Text></View>)}
+      <ExpenseDays rows={data.entries.map(personalRow)} onSpend={setPurchase} />
       {data.more&&<Button title="Older purchases" onPress={()=>setPages(n=>n+1)}/>}</>}
     {data?.worth&&tab==='Net worth'&&<>
       <Text style={styles.heading}>{money(data.worth.reduce((sum,r)=>sum+Number(r.value_paise),0))}</Text>

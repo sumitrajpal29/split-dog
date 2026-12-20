@@ -142,3 +142,41 @@ test('combined spending pages finish a busy day without losing older split or pe
   assert.deepEqual(second.rows.map(row => row.id), ['q', '32']);
   assert.equal(second.before, null);
 });
+
+import { groupActivity, personalRow, shareRow } from './spending.js';
+import { savePrivateDetails } from './ledgerStore.js';
+
+test('expense tiles retain the edit target and distinguish the share from the full bill', () => {
+  const original = { id: 'lunch', description: 'Lunch', amount_paise: '900', spent_on: '2026-02-12',
+    group_id: 'g', groups: { name: 'Office' }, payer_id: 'u',
+    expense_shares: [{ amount_paise: '300' }], shared_expense_notes: [{ category: 'food' }] };
+  const share = shareRow(original);
+  const [bill, repayment] = groupActivity(share.group, [original,
+    { id: 'r', from_member_id: 'u', to_member_id: 'v', amount_paise: 300, created_at: '2026-02-12T12:00:00Z' }],
+    id => id === 'u' ? 'Alex' : 'Kai');
+  assert.equal(share.amount, 300);
+  assert.equal(bill.amount, 900);
+  assert.equal(bill.subtitle, 'Paid by Alex');
+  assert.equal(bill.group.name, 'Office');
+  assert.equal(bill.category, share.category);
+  assert.equal(bill.original, share.original);
+  assert.equal(repayment.repayment, true);
+  assert.equal(repayment.subtitle, 'Alex → Kai');
+  const purchase = { id: 'p', amount_paise: '100', category: 'food', updated_at: 'version' };
+  assert.equal(personalRow(purchase).original, purchase);
+});
+
+test('private details update and clear only the signed-in member’s note', async () => {
+  const writes = [];
+  const client = { from(table) {
+    assert.equal(table, 'shared_expense_notes');
+    return {
+      upsert(value) { writes.push(value); return { data: null }; },
+      delete() { return { match(key) { writes.push(key); return { data: null }; } }; },
+    };
+  } };
+  const key = { owner_id: 'me', group_id: 'g', expense_id: 'e' };
+  await savePrivateDetails(client, 'me', 'g', 'e', { category: 'travel', paymentMedium: 'cash', mood: 'happy' });
+  await savePrivateDetails(client, 'me', 'g', 'e', {});
+  assert.deepEqual(writes, [{ ...key, category: 'travel', payment_medium: 'cash', mood: 'happy' }, key]);
+});

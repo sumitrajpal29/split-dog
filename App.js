@@ -1,5 +1,7 @@
+import { ExpenseDays } from './ExpenseDays';
+import { groupActivity } from './spending';
 import { CategoryField, rememberCategory } from './CategoryField';
-import { categoryKey, categoryLabel, tabs, visibleTabs } from './categories';
+import { categoryKey, tabs, visibleTabs } from './categories';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Clipboard, AppState, ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -8,17 +10,17 @@ import { balancesFor, parseMoney, splitAmount, suggestPayments } from './ledger.
 import { getSupabaseStatus } from './supabaseStatus.js';
 import { clientForAccount, supabase, watchSession } from './supabaseClient';
 import { resumeGoogleSignIn, signInWithGoogle } from './googleAuth';
-import { deleteGroupExpense, deletePersonalExpense, splitForEdit, readMonthlyRecap, savePersonalExpense, watchLedger } from './ledgerStore.js';
+import { deleteGroupExpense, deletePersonalExpense, readMonthlyRecap, savePersonalExpense, watchLedger } from './ledgerStore.js';
 
 import { reconcileReminders, saveDays, selectedDays, supportsReminders } from './cardReminders';
 
-import { money, dateFor, moneyId, today, Button, CloseButton, Chips, Dialog, Field, styles } from './ui';
+import { money, moneyId, today, Button, CloseButton, Chips, Dialog, Field, styles } from './ui';
 import { FinanceTools } from './FinanceTools';
 import { changeGuestPersonal, addGuestItem, guestItems, writeGuestEntry } from './guestStore';
 import { GuestImports, JoinGroup } from './GuestTransfers';
 import { inviteCode } from './invitations';
 import { PersonalHistory, PersonalOverview } from './PersonalHistory';
-import { CloudDetail, PrivateNote, useSave, DeleteExpense, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
+import { CloudDetail, SpendingActions, DeleteExpense, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
 
 
 function GroupForm({ onSave, onClose }) {
@@ -556,28 +558,6 @@ function DatabaseStatus() {
   </View>;
 }
 
-function SpendingActions({ row, userId, onClose, onEdit, onOpenGroup, onNote, onDelete }) {
-  const operation = useSave();
-  const { busy, error, run } = operation;
-  return <Dialog title="Expense options" onClose={() => { if (!busy) onClose(); }}>
-    <View style={styles.card}>
-      <Text style={styles.label}>{row.description}</Text>
-      <Text style={styles.body}>{row.day} · {categoryLabel(row.category)}</Text>
-      <Text style={styles.label}>{row.shared ? 'Your share · ' : ''}{money(row.amount)}</Text>
-      {row.shared && <Text style={styles.small}>Editing or deleting affects the whole split.</Text>}
-    </View>
-    {row.shared && <Button secondary disabled={busy} title={'Open ' + row.group.name} onPress={onOpenGroup} />}
-    {row.shared && userId && <Button secondary disabled={busy} title="My category and details" onPress={onNote} />}
-    <Button disabled={busy} title="Edit expense" onPress={() => run(async () => {
-      const edit = row.shared && userId ? await splitForEdit(supabase, row.group, row.original)
-        : { group: row.group, entry: row.original };
-      onEdit(edit);
-    })} />
-    <DeleteExpense entry={row.original} shared={row.shared} operation={operation} onDelete={onDelete} />
-    {!!error && <Text style={styles.error}>{error}</Text>}
-  </Dialog>;
-}
-
 function MenuItem({ title, onPress }) {
   return <Pressable accessibilityRole="button" onPress={onPress} style={styles.listRow}>
     <Text style={styles.body}>{title}</Text>
@@ -730,15 +710,9 @@ function Ledger({ session, incomingInvite, clearInvite }) {
           <Button title="Record" onPress={() => setDialog({ type: 'payment', payment })} secondary />
         </View>) : <Text style={styles.body}>Everyone is settled up.</Text>}</View>
         <Text style={styles.section}>Activity</Text>
-        <View style={styles.card}>{group.entries.length ? group.entries.map(entry => <View style={styles.row} key={entry.id}>
-          <View style={styles.flex}>
-            <Text style={styles.label}>{entry.kind === 'expense' ? entry.description : 'Repayment'}</Text>
-            <Text style={styles.small}>{entry.kind === 'expense' ? 'Paid by ' + member(entry.payer)
-              : member(entry.from) + ' → ' + member(entry.to)} · {dateFor(entry.createdAt)}</Text>
-            <Text style={styles.body}>{money(entry.amount)}</Text>
-          </View>
-          {entry.kind === 'expense' && <Button title="Edit or delete" secondary onPress={() => setDialog({ type: "expense", entry })} />}
-        </View>) : <Text style={styles.body}>Your expenses and repayments will appear here.</Text>}</View>
+        {group.entries.length ? <ExpenseDays rows={groupActivity(group, group.entries, member)}
+          onSpend={row => setDialog({ type: 'spend', row })} />
+          : <Text style={styles.body}>Your expenses and repayments will appear here.</Text>}
       </> : tab === 'Personal' ? <>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.heading}>Personal</Text>
@@ -827,8 +801,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={deviceGroups} onClose={closeDialog} />}
     {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={closeDialog}
       onEdit={edit => setDialog({ type: edit.group && !userId ? 'expense' : 'editPersonal', ...edit })}
-      onNote={() => setDialog({ type: 'spendNote', row: dialog.row })}
-      onOpenGroup={() => {
+      onOpenGroup={dialog.row.groupTotal ? undefined : () => {
         if (userId) setDialog({ type: 'spendGroup', group: dialog.row.group });
         else { setActive(dialog.row.group.id); closeDialog(); }
       }}
@@ -845,8 +818,6 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       }} />}
     {dialog?.type === 'spendGroup' && <CloudDetail userId={userId} group={dialog.group}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
-    {dialog?.type === 'spendNote' && <PrivateNote userId={userId} groupId={dialog.row.group.id}
-      expense={dialog.row.original} onClose={() => { refreshCloud(); closeDialog(); }} />}
     {dialog?.type === 'editPersonal' && <QuickAdd group={dialog.group} userId={userId} original={dialog.entry}
       onPersonalChange={async (entry, changes) => setGroups(await changeGuestPersonal(entry, changes))}
       onClose={() => { refreshCloud(); closeDialog(); }} />}

@@ -29,3 +29,30 @@ function deviceDate(timestamp) {
   if (!Number.isFinite(+date)) return '';
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
 }
+
+export function personalRow(original) {
+  return { original, id: original.id, description: original.description, day: original.spent_on,
+    category: original.category, amount: Number(original.amount_paise) };
+}
+
+export function shareRow(original) {
+  return { ...personalRow(original), shared: true, category: original.shared_expense_notes[0]?.category,
+    group: { id: original.group_id, name: original.groups?.name, creator: original.groups?.created_by, members: [] },
+    amount: Number(original.expense_shares[0].amount_paise) };
+}
+
+export function groupActivity(group, entries, member) {
+  return entries.map(original => {
+    const repayment = original.kind === 'payment' || original.kind === 'repayment' || !original.description;
+    const payer = original.payer_id ?? original.payer;
+    return {
+      id: original.id, group, original, shared: !repayment, repayment, groupTotal: true,
+      day: original.spent_on ?? original.spentOn ?? deviceDate(original.created_at ?? original.createdAt),
+      description: repayment ? 'Repayment' : original.description,
+      subtitle: repayment ? member(original.from_member_id ?? original.from) + ' → ' + member(original.to_member_id ?? original.to)
+        : 'Paid by ' + member(payer),
+      amount: Number(original.amount_paise ?? original.amount),
+      category: original.shared_expense_notes?.[0]?.category ?? original.category,
+    };
+  });
+}

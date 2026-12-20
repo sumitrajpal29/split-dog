@@ -1,6 +1,6 @@
-import { categoryLabel, deviceCategories, categoryKey, pieSlices, sliceAt } from './categories';
+import { categoryLabel, deviceCategories, categoryKey, pieSlices, pressedSlice } from './categories';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, Pressable, Text, View } from 'react-native';
 import { QuickAdd } from './SplitFlows';
 import { supabase } from './supabaseClient';
 import { categoryExpenses, listPersonalExpenses, listRecentSplitShares, readMonthlyRecap, watchLedger } from './ledgerStore';
@@ -150,10 +150,10 @@ function SpendingPie({ slices, onSelect }) {
   const radius = 100;
   const disk = { width: radius * 2, height: radius * 2 };
   // Clip a rotating semicircle to the right half. Each piece spans at most 180°.
-  return <Pressable accessible={false} style={{ ...disk, alignSelf: 'center' }} onPress={({ nativeEvent }) => {
-    const x = nativeEvent.locationX - radius;
-    const y = nativeEvent.locationY - radius;
-    if (Math.hypot(x, y) <= radius) onSelect(sliceAt(slices, x, y));
+  return <Pressable accessible={false} style={{ ...disk, alignSelf: 'center' }} onPress={event => {
+    const bounds = Platform.OS === 'web' ? event.currentTarget.getBoundingClientRect() : null;
+    const row = pressedSlice(slices, event.nativeEvent, radius, bounds);
+    if (row) onSelect(row);
   }}>
     <View pointerEvents="none" style={disk}>
       {slices.map(({ start, end }, index) => {
@@ -223,22 +223,41 @@ function CategoryChart({ total, categories, chart, userId, month, deviceRows }) 
       <Text style={styles.summaryAmount}>{money(total)}</Text>
       <Text style={styles.body}>Includes {money(shared)} as your share of splits</Text>
     </View>
-    {pie && <SpendingPie slices={pieSlices(rows, total)} onSelect={setSelected} />}
+    {pie ? <>
+      <SpendingPie slices={pieSlices(rows, total)} onSelect={setSelected} />
+      <Text style={styles.small}>Tap a slice or its label to see expenses.</Text>
+      <View style={styles.wrap}>
+        {rows.map((row, index) => <Pressable key={row.category ?? ''} accessibilityRole="button"
+          onPress={() => setSelected(row)} style={[styles.chip, { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 6 }]}>
+          <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: palette[index % palette.length] }} />
+          <Text style={[styles.label, { flexShrink: 1 }]}>{categoryLabel(row.category)} · {percentage(row.amount_paise, total)}</Text>
+        </Pressable>)}
+      </View>
+    </> : <BarChart rows={rows} total={total} onSelect={setSelected} />}
+  </>;
+}
+
+function percentage(amount, total) {
+  const percent = Number(amount) / total * 100;
+  return percent < 0.1 ? '<0.1%' : +percent.toFixed(1) + '%';
+}
+
+function BarChart({ rows, total, onSelect }) {
+  return <>
     <Text style={styles.small}>Tap a category to see expenses.</Text>
-    {rows.map((row, index) => {
+    {rows.map(row => {
       const amount = Number(row.amount_paise);
       const split = Number(row.split_paise);
       const percent = amount / total * 100;
-      return <Pressable key={row.category ?? ''} accessibilityRole="button" onPress={() => setSelected(row)} style={styles.card}>
+      return <Pressable key={row.category ?? ''} accessibilityRole="button" onPress={() => onSelect(row)} style={styles.card}>
         <View style={styles.row}>
-          {pie && <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: palette[index % palette.length] }} />}
           <Text style={[styles.label, styles.flex]}>{categoryLabel(row.category)}</Text>
           <Text style={styles.label}>{money(amount)} ›</Text>
         </View>
-        {!pie && <View style={{ height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#e2ebe7' }}>
+        <View style={{ height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#e2ebe7' }}>
           <View style={{ width: percent + '%', height: 12, borderRadius: 6, backgroundColor: '#137965' }} />
-        </View>}
-        <Text style={styles.small}>{percent < 0.1 ? '<0.1' : +percent.toFixed(1)}% of spending
+        </View>
+        <Text style={styles.small}>{percentage(amount, total)} of spending
           {split > 0 ? ' · Your split share ' + money(split) : ''}</Text>
       </Pressable>;
     })}

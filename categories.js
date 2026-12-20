@@ -47,3 +47,12 @@ export function sliceAt(slices, x, y) {
   const angle = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
   return slices.find(slice => angle < slice.end)?.row;
 }
+
+// Web clicks use viewport coordinates. Native presses are relative to the disk.
+export function pressedSlice(slices, event, radius, bounds) {
+  const x = bounds ? (event.clientX - bounds.left) / bounds.width * 2 - 1
+    : event.locationX / radius - 1;
+  const y = bounds ? (event.clientY - bounds.top) / bounds.height * 2 - 1
+    : event.locationY / radius - 1;
+  if (Math.hypot(x, y) <= 1) return sliceAt(slices, x, y);
+}

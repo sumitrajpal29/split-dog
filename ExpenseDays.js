@@ -2,7 +2,7 @@ import React from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { categoryLabel } from './categories';
 import { spendingDays } from './spending';
-import { money, styles } from './ui';
+import { Icon, money, styles } from './ui';
 
 const tag = { backgroundColor: '#eef1f4', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, maxWidth: '100%' };
 
@@ -22,9 +22,10 @@ export function ExpenseDays({ rows, onSpend }) {
           </View>}
         </View>
         <View style={{ alignItems: 'flex-end' }}>
-          <Text style={styles.label}>{money(row.amount)}{row.original && !row.repayment ? ' ›' : ''}</Text>
+          <Text style={styles.label}>{money(row.amount)}</Text>
           {row.shared && <Text style={styles.small}>{row.groupTotal ? 'Split total' : 'Your share'}</Text>}
         </View>
+        {row.original && !row.repayment && <Icon name="chevron-right" size={18} />}
       </Pressable>)}
     </View>)}
   </>;

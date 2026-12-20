@@ -11,7 +11,7 @@ import { supabase } from './supabaseClient';
 import { invitationLink } from './invitations';
 import { parseMoney, splitAmount, suggestPayments } from './ledger';
 import { splitForEdit, savePrivateDetails, deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
-import { money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
+import { IconButton, money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
 async function request(query) {
   const { data, error } = await query;
@@ -242,7 +242,7 @@ export function CloudLedgers({ userId, revision, onAdd }) {
   const balances = groups?.every(row => row.balance != null) ? groups.map(row => row.balance) : undefined;
   return <>
     <SplitSummary balances={balances} />
-    <Button title="+ Add split" onPress={onAdd} />
+    <Button icon="plus" title="Add split" onPress={onAdd} />
     <Text style={styles.section}>Groups &amp; one-offs</Text>
     {!!error && <><Text accessibilityRole="alert" style={styles.error}>{error}</Text>
       <Button title="Retry" secondary onPress={() => setRetry(n => n + 1)} /></>}
@@ -298,7 +298,7 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
     }} />;
   if(pay) return <Settlement userId={userId} group={group} payment={pay} onClose={refresh} />;
   return <Dialog title={group.name} onClose={onClose}>
-    <Button title="Add expense" onPress={()=>setAdd(true)} />
+    <Button icon="plus" title="Add expense" onPress={()=>setAdd(true)} />
     {group.creator===userId && group.members.some(m=>!m.user_id) && <Button secondary title="Invite a participant" onPress={()=>setShowInvites(!showInvites)} />}
     {showInvites && <><Text style={styles.small}>Choose who will receive this single-use code. Send it privately. It expires in 24 hours.</Text>
       {group.members.filter(m=>!m.user_id).map(m=><Button key={m.id} secondary title={'Invite '+m.name} onPress={async()=>{try{setInvite(await request(supabase.rpc('invite_split_member',{p_group:group.id,p_member:m.id})));}catch(e){setLoadError(e.message);}}} />)}
@@ -330,13 +330,14 @@ export function SpendingActions({ row, userId, onClose, onEdit, onOpenGroup, onD
       <Text style={styles.label}>{row.groupTotal ? 'Split total · ' : row.shared ? 'Your share · ' : ''}{money(row.amount)}</Text>
       {row.shared && <Text style={styles.small}>Bill changes and deletion affect the group. Your category and notes stay private.</Text>}
     </View>
-    {row.shared && onOpenGroup && <Button secondary disabled={busy} title={'Open ' + row.group.name} onPress={onOpenGroup} />}
-    <Button disabled={busy} title="Edit expense" onPress={() => run(async () => {
-      const edit = row.shared && userId ? await splitForEdit(supabase, row.group, row.original)
-        : { group: row.group, entry: row.original };
-      onEdit(edit);
-    })} />
-    <DeleteExpense entry={row.original} shared={row.shared} operation={operation} onDelete={onDelete} />
+    {row.shared && onOpenGroup && <Button secondary icon="account-group-outline" disabled={busy} title={'Open ' + row.group.name} onPress={onOpenGroup} />}
+    <DeleteExpense entry={row.original} shared={row.shared} operation={operation} onDelete={onDelete}>
+      <IconButton icon="pencil-outline" disabled={busy} label="Edit expense" onPress={() => run(async () => {
+        const edit = row.shared && userId ? await splitForEdit(supabase, row.group, row.original)
+          : { group: row.group, entry: row.original };
+        onEdit(edit);
+      })} />
+    </DeleteExpense>
     {!!error && <Text style={styles.error}>{error}</Text>}
   </Dialog>;
 }
@@ -360,7 +361,7 @@ function Settlement({ userId,group,payment,onClose }) {
     {[payment.from,payment.to].includes(mine)&&accounts.length>0&&<><Text style={styles.label}>{mine===payment.from?'Paid from':'Received into'}</Text><Chips
       choices={[{id:null,label:'Untracked'},...accounts.map(a=>({id:a.id,label:a.name}))]} selected={[bank]} onSelect={setBank}/></>}
     {details && <><Text selectable style={styles.body}>{details.upi_id}</Text>
-      <Button title="Copy UPI ID" secondary onPress={()=>{Clipboard.setString(details.upi_id);setMessage('UPI ID copied');}} /></>}
+      <IconButton icon="content-copy" label="Copy UPI ID" onPress={()=>{Clipboard.setString(details.upi_id);setMessage('UPI ID copied');}} /></>}
     {!!message && <Text style={styles.small}>{message}</Text>}
     {!!error && <Text style={styles.error}>{error}</Text>}
     <Button title="Record completed payment" disabled={busy} onPress={()=>run(async()=>{
@@ -393,11 +394,14 @@ export function PendingSync({userId,onSynced}) {
     {!!message&&<Text style={styles.small}>{message}</Text>}<Button title="Retry sync" secondary onPress={()=>setRevision(n=>n+1)}/></View> : null;
 }
 
-export function DeleteExpense({ entry, shared, onDelete, operation }) {
+export function DeleteExpense({ entry, shared, onDelete, operation, children }) {
   const [confirm, setConfirm] = useState(false);
   const local = useSave();
   const { busy, error, run } = operation ?? local;
-  if (!confirm) return <Button secondary disabled={busy} title="Delete expense" onPress={() => setConfirm(true)} />;
+  if (!confirm) return <View style={styles.actions}>
+    {children}
+    <IconButton icon="trash-can-outline" danger disabled={busy} label="Delete expense" onPress={() => setConfirm(true)} />
+  </View>;
   return <View style={styles.card}>
     <Text style={styles.label}>Delete {entry.description} · {money(entry.amount_paise ?? entry.amount)}?</Text>
     <Text style={styles.body}>{shared ? 'Balances will update for everyone. Repayments and history will remain.' : 'This cannot be undone.'}</Text>
@@ -493,7 +497,7 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
       seen.add(key);
       return <View key={event.id ?? event.group_id + ':' + event.position} style={styles.card}>
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => run(() => open(event))}>
-          <View style={{ minHeight: 48, paddingRight: 94 }}>
+          <View style={{ minHeight: 48, paddingRight: 58 }}>
             <Text style={styles.label}>{event.actor} {event.action} an expense · {event.groups?.name}</Text>
             <Text style={styles.small}>{new Date(event.happened_at).toLocaleString()}</Text>
           </View>
@@ -501,8 +505,8 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
           <Snapshot item={event.current_entry} label={event.previous ? 'After · ' : ''} />
           {superseded && <Text style={styles.small}>Only the latest change can be undone.</Text>}
         </Pressable>
-        <View style={{ position: 'absolute', top: 12, right: 12, opacity: superseded ? 0.45 : 1 }}>
-          <Button secondary title="Undo" disabled={busy || superseded}
+        <View style={{ position: 'absolute', top: 12, right: 12 }}>
+          <IconButton icon="undo-variant" label={'Undo · ' + (event.current_entry ?? event.previous).description} disabled={busy || superseded}
             onPress={() => run(async () => setConfirm(event))} />
         </View>
       </View>;

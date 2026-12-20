@@ -14,7 +14,7 @@ import { deleteGroupExpense, deletePersonalExpense, readMonthlyRecap, savePerson
 
 import { reconcileReminders, saveDays, selectedDays, supportsReminders } from './cardReminders';
 
-import { money, moneyId, today, Button, CloseButton, Chips, Dialog, Field, styles } from './ui';
+import { Icon, IconButton, money, moneyId, today, Button, CloseButton, Chips, Dialog, Field, styles } from './ui';
 import { FinanceTools } from './FinanceTools';
 import { changeGuestPersonal, addGuestItem, guestItems, writeGuestEntry } from './guestStore';
 import { GuestImports, JoinGroup } from './GuestTransfers';
@@ -115,7 +115,7 @@ function PaymentForm({ group, payment, onSave, onClose, upi }) {
     <Text style={styles.body}>{member(payment.from)} paid {member(payment.to)}</Text>
     <Field label="Amount (₹)" value={amount} onChangeText={setAmount} numeric />
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    {upi && group.self===payment.to && <><Text selectable style={styles.body}>{upi}</Text><Button secondary title="Copy payment details"
+    {upi && group.self===payment.to && <><Text selectable style={styles.body}>{upi}</Text><IconButton icon="content-copy" label="Copy payment details"
       onPress={()=>Clipboard.setString(member(payment.to)+' · '+upi+' · ₹'+amount)} /></>}
     <Button title="Record repayment" onPress={save} />
   </Dialog>;
@@ -683,19 +683,17 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     <View style={styles.appBar}>
       <View style={[styles.shellWidth, styles.row]}>
         <Text style={styles.brand}>Split Dog</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Open menu" onPress={() => openDialog('menu')} style={styles.menuIcon}>
-          <View style={styles.menuLine} /><View style={styles.menuLine} /><View style={styles.menuLine} />
-        </Pressable>
+        <IconButton icon="menu" label="Open menu" onPress={() => openDialog('menu')} />
       </View>
     </View>
     <ScrollView key={group?.id || tab} style={styles.flex} contentContainerStyle={styles.content}>
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {group ? <>
         <View style={styles.hero}>
-          <Button secondary title={tab === 'Personal' ? 'Back to Personal' : 'Back to splits'} onPress={() => setActive(null)} />
+          <IconButton icon="arrow-left" label={tab === 'Personal' ? 'Back to Personal' : 'Back to splits'} onPress={() => setActive(null)} />
           <Text style={styles.heading}>{group.name}</Text>
           <Text style={styles.body}>{group.members.length} members · INR</Text>
-          <Button title="+ Add expense" onPress={() => setDialog({ type: 'quick', group })} />
+          <Button icon="plus" title="Add expense" onPress={() => setDialog({ type: 'quick', group })} />
         </View>
         <Text style={styles.section}>Balances</Text>
         <View style={styles.card}>{group.members.map(person => <View key={person.id} style={styles.row}>
@@ -716,7 +714,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       </> : tab === 'Personal' ? <>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.heading}>Personal</Text>
-          <Button secondary title="Analytics" onPress={() => openDialog('analytics')} />
+          <IconButton icon={settings.chart === 'Pie' ? 'chart-pie' : 'chart-bar'} label="Analytics" onPress={() => openDialog('analytics')} />
         </View>
         {showPersonal && <PersonalOverview chart={settings.chart} analytics={dialog?.type === 'analytics'} onClose={() => setDialog(null)}
           userId={userId} items={available}
@@ -725,12 +723,12 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       </> : <>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.heading}>Split</Text>
-          <Button secondary title="History" onPress={() => openDialog('splitHistory')} />
+          <IconButton icon="history" label="Split history" onPress={() => openDialog('splitHistory')} />
         </View>
         {session ? <CloudLedgers userId={userId} revision={cloudVersion}
           onAdd={() => setDialog({ type: 'quick', mode: 'Split' })} /> : <>
           <SplitSummary balances={deviceBalances.map(item => item.balance)} />
-          <Button title="+ Add split" onPress={() => setDialog({ type: 'quick', mode: 'Split' })} />
+          <Button icon="plus" title="Add split" onPress={() => setDialog({ type: 'quick', mode: 'Split' })} />
           <Text style={styles.section}>Groups &amp; one-offs</Text>
           {deviceBalances.length ? deviceBalances.map(item => <SplitRow key={item.id}
             name={item.name} detail={item.kind === 'one_off' ? 'One-off split' : item.members.length + ' members'}
@@ -745,6 +743,8 @@ function Ledger({ session, incomingInvite, clearInvite }) {
         {visible.map(label => <Pressable key={label} accessibilityRole="tab"
           accessibilityState={{ selected: tab === label }} onPress={() => selectTab(label)}
           style={[styles.tab, tab === label && styles.tabSelected]}>
+          <Icon name={label === 'Personal' ? 'wallet-outline' : 'account-group-outline'} size={20}
+            color={tab === label ? '#245543' : '#55635a'} />
           <Text style={[styles.tabLabel, tab === label && styles.tabLabelSelected]}>{label}</Text>
         </Pressable>)}
       </View>

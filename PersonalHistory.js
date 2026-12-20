@@ -6,7 +6,7 @@ import { ExpenseDays } from './ExpenseDays';
 import { QuickAdd, SpendingActions } from './SplitFlows';
 import { supabase } from './supabaseClient';
 import { deletePersonalExpense, categoryExpenses, listPersonalExpenses, spendingPage, readMonthlyRecap, watchLedger } from './ledgerStore';
-import { Button, Dialog, money, styles, today } from './ui';
+import { IconButton, Icon, Button, Dialog, money, styles, today } from './ui';
 
 export function PurchaseOptions({ userId, row, onClose }) {
   const [editing, setEditing] = useState(false);
@@ -108,8 +108,11 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
       <Text style={styles.summaryAmount}>{amount == null ? '—' : money(amount)}</Text>
       <Text style={styles.small}>Includes your share of splits</Text>
     </View>
-    <Button title="+ Add expense" onPress={onAdd} />
-    <Text style={styles.section}>Recent spending</Text>
+    <Button icon="plus" title="Add expense" onPress={onAdd} />
+    <View style={styles.row}>
+      <Text style={[styles.section, styles.flex]}>Recent spending</Text>
+      {userId && <IconButton icon="history" label="Personal expense history" onPress={onHistory} />}
+    </View>
     {!!error && <><Text accessibilityRole="alert" style={styles.error}>{error}</Text>
       <Button title="Retry" secondary onPress={() => setRetry(n => n + 1)} /></>}
     {userId && !data && !error && <ActivityIndicator />}
@@ -117,7 +120,6 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
     <ExpenseDays rows={rows} onSpend={onSpend} />
     {userId && data?.more && <Button secondary title={loading ? 'Loading…' : 'Older spending'}
       disabled={loading} onPress={() => setPages(n => n + 1)} />}
-    {userId && data && <Button title="Personal expense history" secondary onPress={onHistory} />}
   </>;
 }
 
@@ -183,7 +185,7 @@ function CategoryChart({ onSpend, total, categories, chart, userId, month, devic
     .sort((a, b) => b.amount_paise - a.amount_paise);
   const shared = rows.reduce((sum, row) => sum + Number(row.split_paise), 0);
   if (selected) return <>
-    <Button secondary title="‹ All categories" onPress={() => setSelected(null)} />
+    <Button secondary icon="arrow-left" title="All categories" onPress={() => setSelected(null)} />
     <SpendingList onSpend={onSpend} userId={userId} month={month} category={selected.category} deviceRows={deviceRows} />
   </>;
   if (!total) return <Text style={styles.body}>No spending this month yet.</Text>;
@@ -222,7 +224,7 @@ function BarChart({ rows, total, onSelect }) {
       return <Pressable key={row.category ?? ''} accessibilityRole="button" onPress={() => onSelect(row)} style={styles.card}>
         <View style={styles.row}>
           <Text style={[styles.label, styles.flex]}>{categoryLabel(row.category)}</Text>
-          <Text style={styles.label}>{money(amount)} ›</Text>
+          <Text style={styles.label}>{money(amount)}</Text><Icon name="chevron-right" size={18} />
         </View>
         <View style={{ height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#e2ebe7' }}>
           <View style={{ width: percent + '%', height: 12, borderRadius: 6, backgroundColor: '#137965' }} />

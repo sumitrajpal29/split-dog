@@ -1,3 +1,4 @@
+import MaterialIcon from '@expo/vector-icons/MaterialCommunityIcons';
 import React from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,17 +12,31 @@ const wash = '#e9efe6';
 export const money = amount => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount / 100);
 export const dateFor = timestamp => new Date(timestamp).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 
-export function Button({ title, onPress, secondary = false, disabled = false }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [
-    styles.button, secondary && styles.secondary, (pressed || disabled) && styles.pressed,
-  ]}><Text style={[styles.buttonText, secondary && styles.secondaryText]}>{title}</Text></Pressable>;
+export function Icon({ name, size = 22, color = green }) {
+  return <MaterialIcon accessible={false} accessibilityElementsHidden importantForAccessibility="no"
+    name={name} size={size} color={color} />;
+}
+
+export function IconButton({ icon, label, onPress, disabled = false, danger = false }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
+    {...(Platform.OS === 'web' ? { title: label } : {})} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.iconButton, danger && styles.dangerButton,
+      pressed && styles.pressed, disabled && styles.disabledIcon]}>
+    <Icon name={icon} color={danger ? '#a12e2b' : green} />
+  </Pressable>;
+}
+
+export function Button({ title, icon, onPress, secondary = false, disabled = false }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [
+    styles.button, icon && styles.withIcon, secondary && styles.secondary, (pressed || disabled) && styles.pressed,
+  ]}>
+    {icon && <Icon name={icon} size={20} color={secondary ? green : '#fff'} />}
+    <Text style={[styles.buttonText, secondary && styles.secondaryText]}>{title}</Text>
+  </Pressable>;
 }
 
 export function CloseButton({ onPress }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onPress}
-    style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}>
-    <Text style={styles.closeText}>Close</Text>
-  </Pressable>;
+  return <IconButton icon="close" label="Close" onPress={onPress} />;
 }
 
 export function Chips({ choices, selected, onSelect }) {
@@ -71,12 +86,13 @@ export const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: paper },
   shellWidth: { width: '100%', maxWidth: 640, alignSelf: 'center' },
   appBar: { paddingHorizontal: 20, paddingVertical: 8, borderBottomWidth: 1, borderColor: outline, backgroundColor: paper },
-  menuIcon: { width: 44, height: 44, borderWidth: 1, borderColor: outline, borderRadius: 12, alignItems: 'center', justifyContent: 'center', gap: 4 },
-  menuLine: { width: 16, height: 2, backgroundColor: ink, borderRadius: 1 },
-  closeButton: { minHeight: 44, paddingHorizontal: 18, borderRadius: 24, backgroundColor: wash, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  closeText: { color: green, fontSize: 14, fontWeight: '600' },
+  iconButton: { width: 46, height: 46, flexShrink: 0, backgroundColor: wash, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  dangerButton: { backgroundColor: '#fceae6' },
+  disabledIcon: { opacity: 0.4 },
+  withIcon: { flexDirection: 'row', gap: 8 },
+  actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' },
   tabBar: { paddingVertical: 8, paddingHorizontal: 12, borderTopWidth: 1, borderColor: outline, backgroundColor: paper },
-  tab: { flex: 1, minHeight: 48, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
+  tab: { flexDirection: 'row', gap: 7, flex: 1, minHeight: 48, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
   tabSelected: { backgroundColor: wash },
   tabLabel: { color: muted, fontWeight: '600', fontSize: 15 },
   tabLabelSelected: { color: green, fontWeight: '800' },
@@ -103,7 +119,7 @@ export const styles = StyleSheet.create({
   secondary: { backgroundColor: wash },
   secondaryText: { color: green },
   pressed: { opacity: 0.7 },
-  buttonText: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  buttonText: { flexShrink: 1, color: '#fff', fontSize: 14, fontWeight: '800' },
   chip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, borderWidth: 1, borderColor: outline, borderRadius: 12, backgroundColor: '#fff' },
   selected: { backgroundColor: accent, borderColor: '#a8c36b' },
   field: { gap: 6 },

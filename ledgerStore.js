@@ -174,15 +174,12 @@ export function splitHistory(client, before) {
   return dataFrom(query);
 }
 
-// Fetch the selected month's entries only when a category is opened.
-export async function categoryExpenses(client, userId, month, category) {
-  const [year, number] = month.split('-').map(Number);
-  const next = new Date(Date.UTC(year, number, 1)).toISOString().slice(0, 10);
+export async function categoryExpenses(client, userId, { start, end }, category) {
   async function collect(query, date = 'spent_on') {
     const rows = [];
     let cursor = null;
     do {
-      const result = await page(query().gte(date, month + '-01').lt(date, next), date, cursor);
+      const result = await page(query().gte(date, start).lte(date, end), date, cursor);
       rows.push(...result.items);
       cursor = result.nextCursor;
     } while (cursor);
@@ -217,4 +214,18 @@ export function savePrivateDetails(client, userId, groupId, expenseId, details) 
   }
   return dataFrom(notes.upsert({ ...key, category: details.category,
     payment_medium: details.paymentMedium, mood: details.mood }));
+}
+
+export function convertPurchase(client, original, entry, groupId, members, self, details, account) {
+  return dataFrom(client.rpc('convert_personal_expense', {
+    p_id: original.id, p_version: original.updated_at,
+    p_split: {
+      ...details, group_id: groupId, self, payer_id: entry.payer, description: entry.description,
+      amount: entry.amount, day: entry.spentOn, method: entry.mode.toLowerCase(),
+      account_id: entry.payer === self ? account : null,
+      members: groupId ? null : members.map(m => ({ id: m.id, display_name: m.name })),
+      shares: entry.shares.map(s => ({ member_id: s.member, amount_paise: s.amount,
+        percentage_basis_points: entry.mode === 'Percent' ? parseMoney(entry.values[s.member]) : null })),
+    },
+  }));
 }

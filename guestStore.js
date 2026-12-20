@@ -1,4 +1,4 @@
-import { logChange, reverseGuestChange } from './history.js';
+import { logChange, convertGuestPurchase, undoDeviceHistory } from './history.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Keep the original key and array so existing local ledgers remain importable.
@@ -56,12 +56,11 @@ export async function importGuestItem(id, owner, self, upload) {
 }
 
 export function undoGuestHistory(event, newId) {
-  return change(items => {
-    const group = items.find(item => item.id === event.group_id && !item.claimedBy);
-    if (!group) throw Error('Group unavailable. Refresh and try again.');
-    const updated = reverseGuestChange(group, event, newId);
-    return items.map(item => item === group ? updated : item);
-  });
+  return change(items => undoDeviceHistory(items, event, newId));
+}
+
+export function convertGuestExpense(original, target, entry, oneOff) {
+  return change(items => convertGuestPurchase(items, original, target, entry, oneOff));
 }
 
 export function changeGuestPersonal(original, replacement) {

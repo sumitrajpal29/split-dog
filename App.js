@@ -16,10 +16,10 @@ import { reconcileReminders, saveDays, selectedDays, supportsReminders } from '.
 
 import { Icon, IconButton, money, moneyId, today, Button, CloseButton, Chips, Dialog, Field, styles } from './ui';
 import { FinanceTools } from './FinanceTools';
-import { changeGuestPersonal, addGuestItem, guestItems, writeGuestEntry } from './guestStore';
+import { convertGuestExpense, changeGuestPersonal, addGuestItem, guestItems, writeGuestEntry } from './guestStore';
 import { GuestImports, JoinGroup } from './GuestTransfers';
 import { inviteCode } from './invitations';
-import { PersonalHistory, PersonalOverview } from './PersonalHistory';
+import { PersonalOverview } from './PersonalHistory';
 import { CloudDetail, SpendingActions, DeleteExpense, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
 
 
@@ -655,7 +655,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   const userId = session?.user.id;
   const closeDialog = () => setDialog(null);
   const openDialog = type => setDialog({ type });
-  const showPersonal = !['money', 'finance', 'profile', 'income', 'personalHistory'].includes(dialog?.type);
+  const showPersonal = !['money', 'finance', 'profile', 'income'].includes(dialog?.type);
 
   function selectTab(next) {
     setActive(null);
@@ -719,7 +719,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
         {showPersonal && <PersonalOverview chart={settings.chart} analytics={dialog?.type === 'analytics'} onClose={() => setDialog(null)}
           userId={userId} items={available}
           revision={cloudVersion} onAdd={() => setDialog({ type: 'quick', mode: 'Personal' })}
-          onSpend={row => setDialog({ type: 'spend', row })} onHistory={() => openDialog('personalHistory')} />}
+          onSpend={row => setDialog({ type: 'spend', row })} />}
       </> : <>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.heading}>Split</Text>
@@ -773,6 +773,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
               <MenuItem title="Accounts, cards & loans" onPress={() => openDialog('money')} />
             </>}
             <MenuItem title="Settings" onPress={() => openDialog('settings')} />
+            {!visible.includes('Split') && <MenuItem title="Split history" onPress={() => openDialog('splitHistory')} />}
             <MenuItem title="New group" onPress={() => openDialog('group')} />
             <MenuItem title="Join by link or code" onPress={() => openDialog('join')} />
             <MenuItem title="Payment profile" onPress={() => {
@@ -821,9 +822,10 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     {dialog?.type === 'spendGroup' && <CloudDetail userId={userId} group={dialog.group}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
     {dialog?.type === 'editPersonal' && <QuickAdd group={dialog.group} userId={userId} original={dialog.entry}
+      deviceGroups={deviceGroups}
+      onConvert={async (...args) => setGroups(await convertGuestExpense(...args))}
       onPersonalChange={async (entry, changes) => setGroups(await changeGuestPersonal(entry, changes))}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
-    {dialog?.type === 'personalHistory' && session && <PersonalHistory userId={session.user.id} onClose={()=>setDialog(null)} />}
     {dialog?.type === 'imports' && session && <GuestImports items={available} user={session.user}
       onSaved={next=>{setGroups(next);setCloudVersion(n=>n+1);}} onClose={()=>setDialog(null)} />}
     {dialog?.type === 'savedInvites' && <Dialog title="Saved invitations" onClose={closeDialog}>

@@ -75,11 +75,11 @@ test('monthly detail includes only matching private notes and own shares, includ
     return {
       select() { return this; }, eq() { return this; }, is() { return this; },
       gte(_, day) { assert.equal(day, '2026-12-01'); return this; },
-      lt(_, day) { assert.equal(day, '2027-01-01'); return this; },
+      lte(_, day) { assert.equal(day, '2026-12-31'); return this; },
       order() { return this; }, limit() { return { data }; },
     };
   } };
-  const amounts = async key => (await categoryExpenses(client, 'me', '2026-12', key)).map(row => row.amount);
+  const amounts = async key => (await categoryExpenses(client, 'me', { start: '2026-12-01', end: '2026-12-31' }, key)).map(row => row.amount);
   assert.deepEqual(await amounts(null), [25]);
   assert.deepEqual(await amounts('food'), [44]);
 });
@@ -215,4 +215,53 @@ test('legacy device history links unique purchases and refuses ambiguous matches
   group.entries.push({ ...entry, id: 'b' });
   assert.equal(deviceHistory(group)[0].expense_id, undefined);
   assert.throws(() => reverseGuestChange(group, deviceHistory(group)[0]), /safely/);
+});
+
+import { periodRange, adjacentPeriod } from './periods.js';
+import { convertGuestPurchase, undoDeviceHistory } from './history.js';
+import { convertPurchase } from './ledgerStore.js';
+
+test('analytics calendar periods cross leap years and Monday boundaries', () => {
+  const week = periodRange('Weekly', '2025-01-05');
+  assert.deepEqual(week, { type: 'Weekly', start: '2024-12-30', end: '2025-01-05' });
+  assert.equal(adjacentPeriod(week, 1).start, '2025-01-06');
+  assert.equal(adjacentPeriod(periodRange('Monthly', '2024-03-31'), -1).end, '2024-02-29');
+  assert.equal(adjacentPeriod(periodRange('Annual', '2024-02-29'), 1).start, '2025-01-01');
+  assert.equal(adjacentPeriod(periodRange('Daily', '2024-02-29'), 1).end, '2024-03-01');
+  assert.deepEqual(adjacentPeriod(periodRange('Custom','2024-02-28','2024-03-01'), 1),
+    { type: 'Custom', start: '2024-03-02', end: '2024-03-04' });
+  assert.throws(() => periodRange('Custom','2024-03-01','2024-02-01'));
+  assert.throws(() => periodRange('Monthly','2025-02-29'));
+});
+
+test('guest conversion replaces one personal purchase and undo restores it once', () => {
+  const purchase = { kind: 'personal', id: 'p', description: 'Original', amount: 120000, category: 'food', spentOn: '2026-05-01' };
+  const group = { id: 'g', self: 'a', members: ['a','b','c'].map(id => ({id,name:id})), entries: [] };
+  const entry = { id: 'e', kind: 'expense', description: 'Dinner', payer: 'a', mode: 'Equal', amount: 120000,
+    shares: splitAmount(120000,'Equal',['a','b','c'],{}), spentOn: purchase.spentOn };
+  for (const target of [null, group]) {
+    const items = convertGuestPurchase(target ? [purchase, group] : [purchase], purchase, target, entry, group);
+    assert.deepEqual(deviceSpending(items).map(row => row.amount), [40000]);
+    const [event] = deviceHistory(items[0]);
+    assert.equal(event.action, 'converted');
+    const restored = undoDeviceHistory(items,event,'new');
+    assert.deepEqual(restored[1],purchase);
+    assert.deepEqual(deviceSpending(restored).map(row => row.amount), [120000]);
+    assert.throws(() => undoDeviceHistory(restored,event,'new'));
+    assert.throws(() => convertGuestPurchase(items,purchase,target,entry,group));
+  }
+});
+
+test('conversion uses a single versioned write and unlinks an account if someone else paid', async () => {
+  const writes = [];
+  const client = { rpc(name, args) { writes.push([name, args]); return {data:null}; } };
+  await convertPurchase(client,{id:'p',updated_at:'v'}, {payer:'other',description:'Trip',amount:100,
+    spentOn:'2026-01-01',mode:'Percent',values:{me:'100'},shares:[{member:'me',amount:100}]},
+    'g',[],'me',{category:'travel'},'account');
+  assert.equal(writes.length,1);
+  const [name, {p_version, p_split}] = writes[0];
+  assert.equal(name,'convert_personal_expense');
+  assert.equal(p_version,'v');
+  assert.equal(p_split.account_id,null);
+  assert.equal(p_split.shares[0].percentage_basis_points,10000);
 });

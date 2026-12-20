@@ -1,58 +1,93 @@
-import { deviceSpending, personalRow } from './spending';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { periods, periodRange, adjacentPeriod, periodLabel } from './periods';
+import { deviceSpending } from './spending';
 import { categoryLabel, deviceCategories, categoryKey, pieSlices, pressedSlice } from './categories';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, Text, View } from 'react-native';
 import { ExpenseDays } from './ExpenseDays';
-import { QuickAdd, SpendingActions } from './SplitFlows';
 import { supabase } from './supabaseClient';
-import { deletePersonalExpense, categoryExpenses, listPersonalExpenses, spendingPage, readMonthlyRecap, watchLedger } from './ledgerStore';
-import { IconButton, Icon, Button, Dialog, money, styles, today } from './ui';
+import { categoryExpenses, spendingPage, readMonthlyRecap, watchLedger } from './ledgerStore';
+import { Chips, Field, IconButton, Icon, Button, Dialog, money, styles, today } from './ui';
 
-export function PurchaseOptions({ userId, row, onClose }) {
-  const [editing, setEditing] = useState(false);
-  if (editing) return <QuickAdd userId={userId} original={row.original} onClose={onClose} />;
-  return <SpendingActions row={row} userId={userId} onClose={onClose} onEdit={() => setEditing(true)}
-    onDelete={async () => { await deletePersonalExpense(supabase, userId, row.original); onClose(); }} />;
-}
-
-export function PersonalHistory({ userId, onClose }) {
-  const [selected, setSelected] = useState(null);
-  const [pages, setPages] = useState(1);
-  const [result, setResult] = useState(null);
+function Analytics({ userId, chart, deviceRows, onSpend, onClose, revision }) {
+  const key = 'split-dog-period:' + (userId ?? 'guest');
+  const [range, setRange] = useState(null);
+  const [draft, setDraft] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [categories, setCategories] = useState(null);
   useEffect(() => {
-    let version = 0;
-    async function load() {
-      const ticket = ++version;
-      try {
-        let cursor = null;
-        const rows = [];
-        for (let i = 0; i < pages; i++) {
-          const page = await listPersonalExpenses(supabase, userId, cursor);
-          rows.push(...page.items);
-          cursor = page.nextCursor;
-          if (!cursor) break;
-        }
-        if (ticket === version) { setResult({ rows, more: !!cursor }); setError(''); }
-      } catch (issue) { if (ticket === version) setError(issue.message); }
-    }
-    void load();
-    const stop = watchLedger(supabase, {userId}, load);
-    return () => { version++; stop(); };
-  }, [userId, pages, retry]);
-  if (selected) return <PurchaseOptions userId={userId} row={selected}
-    onClose={() => { setSelected(null); setRetry(n => n + 1); }} />;
-  return <Dialog title="Personal expenses" onClose={onClose}>
-    {!!error && <><Text style={styles.error}>{error}</Text><Button title="Retry" onPress={()=>setRetry(n=>n+1)} /></>}
-    {!result && !error && <ActivityIndicator />}
-    {result && <ExpenseDays rows={result.rows.map(personalRow)} onSpend={setSelected} />}
-    {result?.rows.length === 0 && <Text style={styles.body}>Your saved personal expenses will appear here.</Text>}
-    {result?.more && <Button title="Older expenses" secondary onPress={()=>setPages(n=>n+1)} />}
+    let active = true;
+    AsyncStorage.getItem(key).then(raw => {
+      if (!active) return;
+      const saved = JSON.parse(raw || 'null');
+      setRange(saved?.type === 'Custom' ? periodRange('Custom', saved.start, saved.end)
+        : periodRange(periods.includes(saved?.type) ? saved.type : 'Monthly', today()));
+    }).catch(() => { if (active) setRange(periodRange('Monthly', today())); });
+    return () => { active = false; };
+  }, [key]);
+
+  useEffect(() => {
+    if (!range || !userId) return;
+    let active = true;
+    supabase.rpc('spending_by_category', { p_start: range.start, p_end: range.end })
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) setError(error.message);
+        else { setCategories(data); setError(''); }
+      }, issue => { if (active) setError(issue.message); });
+    return () => { active = false; };
+  }, [range, retry, userId, revision]);
+
+  function show(next) {
+    setDraft(null);
+    setCategories(null);
+    setError('');
+    setRange(next);
+    AsyncStorage.setItem(key, JSON.stringify(next)).catch(() => {});
+  }
+  function apply() {
+    try { show(periodRange(draft.type, draft.start, draft.end)); }
+    catch (issue) { setDraft({ ...draft, error: issue.message }); }
+  }
+  function move(direction) {
+    try { show(adjacentPeriod(range, direction)); }
+    catch { setDraft({ ...range, error: 'Choose a date between years 1000 and 9999.' }); }
+  }
+  const rows = range && !userId ? deviceCategories(deviceRows.filter(row =>
+    row.day >= range.start && row.day <= range.end), '') : categories;
+  return <Dialog title="Analytics" onClose={onClose}>
+    {range && <>
+      <Chips choices={periods.map(id => ({ id, label: id }))} selected={[draft?.type ?? range.type]}
+        onSelect={type => type === 'Custom' ? setDraft({ ...range, type }) : show(periodRange(type, today()))} />
+      {draft ? <View style={styles.card}>
+        <Field label={draft.type === 'Custom' ? 'Start (YYYY-MM-DD)' : 'Date in period (YYYY-MM-DD)'}
+          value={draft.start} onChangeText={start => setDraft({ ...draft, start })} />
+        {draft.type === 'Custom' && <Field label="End (YYYY-MM-DD)" value={draft.end}
+          onChangeText={end => setDraft({ ...draft, end })} />}
+        {!!draft.error && <Text style={styles.error}>{draft.error}</Text>}
+        <Button title="Show period" onPress={apply} />
+        <Button secondary title="Cancel" onPress={() => setDraft(null)} />
+      </View> : <View style={styles.row}>
+        <IconButton icon="chevron-left" label="Previous period" disabled={range.start <= '1000-01-01'}
+          onPress={() => move(-1)} />
+        <Pressable accessibilityRole="button" style={styles.flex} onPress={() => setDraft(range)}>
+          <Text style={[styles.label, { textAlign: 'center', paddingVertical: 12 }]}>{periodLabel(range)}</Text>
+        </Pressable>
+        <IconButton icon="chevron-right" label="Next period" disabled={range.end >= '9999-12-31'}
+          onPress={() => move(1)} />
+      </View>}
+      {!draft && (error ? <><Text style={styles.error}>{error}</Text>
+        <Button title="Retry" onPress={() => { setError(''); setRetry(n => n + 1); }} /></>
+        : rows && <CategoryChart key={range.start + range.end} onSpend={onSpend} chart={chart} userId={userId}
+          range={range} deviceRows={deviceRows} total={rows.reduce((sum, row) => sum + Number(row.amount_paise), 0)}
+          categories={rows} />)}
+    </>}
+    {!draft && !rows && !error && <ActivityIndicator />}
   </Dialog>;
 }
 
-export function PersonalOverview({ chart, analytics, onClose, userId, items, revision, onAdd, onSpend, onHistory }) {
+export function PersonalOverview({ chart, analytics, onClose, userId, items, revision, onAdd, onSpend }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -78,7 +113,7 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
           before = older.before;
         }
         if (ticket !== version) return;
-        setData({ amount: Number(recap.spending_paise), categories: recap.categories, rows, more: !!before });
+        setData({ amount: Number(recap.spending_paise), rows, more: !!before });
         setError('');
       } catch (issue) {
         if (ticket === version) setError(issue.message || 'Could not load spending.');
@@ -96,13 +131,8 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
   const rows = userId ? data?.rows ?? [] : deviceRows;
   const monthLabel = new Date(month + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
   return <>
-    {analytics && <Dialog title="Analytics" onClose={onClose}>
-      <Text style={styles.section}>{monthLabel} · Spending by category</Text>
-      {error ? <><Text style={styles.error}>{error}</Text>
-        <Button title="Retry" onPress={() => setRetry(n => n + 1)} /></>
-        : amount == null ? <ActivityIndicator />
-        : <CategoryChart onSpend={onSpend} chart={chart} userId={userId} month={month} deviceRows={deviceRows} total={amount} categories={userId ? data.categories : deviceCategories(deviceRows, month)} />}
-    </Dialog>}
+    {analytics && <Analytics userId={userId} chart={chart} deviceRows={deviceRows} revision={revision}
+      onSpend={onSpend} onClose={onClose} />}
     <View style={styles.summary}>
       <View style={styles.row}><Text style={styles.label}>Spent this month</Text><Text style={styles.small}>{monthLabel}</Text></View>
       <Text style={styles.summaryAmount}>{amount == null ? '—' : money(amount)}</Text>
@@ -111,7 +141,6 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
     <Button icon="plus" title="Add expense" onPress={onAdd} />
     <View style={styles.row}>
       <Text style={[styles.section, styles.flex]}>Recent spending</Text>
-      {userId && <IconButton icon="history" label="Personal expense history" onPress={onHistory} />}
     </View>
     {!!error && <><Text accessibilityRole="alert" style={styles.error}>{error}</Text>
       <Button title="Retry" secondary onPress={() => setRetry(n => n + 1)} /></>}
@@ -157,19 +186,19 @@ function SpendingPie({ slices }) {
   </>;
 }
 
-function SpendingList({ onSpend, userId, month, deviceRows, category }) {
+function SpendingList({ onSpend, userId, range, deviceRows, category }) {
   const [entries, setEntries] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!userId) return;
     let active = true;
-    categoryExpenses(supabase, userId, month, category)
+    categoryExpenses(supabase, userId, range, category)
       .then(rows => { if (active) setEntries(rows); })
       .catch(issue => { if (active) setError(issue.message || 'Could not load expenses.'); });
     return () => { active = false; };
-  }, [userId, month, category, retry]);
-  const rows = userId ? entries : deviceRows.filter(row => row.day?.startsWith(month)
+  }, [userId, range, category, retry]);
+  const rows = userId ? entries : deviceRows.filter(row => row.day >= range.start && row.day <= range.end
     && row.amount > 0 && categoryKey(row.category) === category);
   if (error) return <>
     <Text style={styles.error}>{error}</Text>
@@ -186,16 +215,16 @@ function SpendingList({ onSpend, userId, month, deviceRows, category }) {
   </>;
 }
 
-function CategoryChart({ onSpend, total, categories, chart, userId, month, deviceRows }) {
+function CategoryChart({ onSpend, total, categories, chart, userId, range, deviceRows }) {
   const [selected, setSelected] = useState(null);
   const rows = categories.filter(row => Number(row.amount_paise) > 0)
     .sort((a, b) => b.amount_paise - a.amount_paise);
   const shared = rows.reduce((sum, row) => sum + Number(row.split_paise), 0);
   if (selected) return <>
     <Button secondary icon="arrow-left" title="All categories" onPress={() => setSelected(null)} />
-    <SpendingList onSpend={onSpend} userId={userId} month={month} category={selected.category} deviceRows={deviceRows} />
+    <SpendingList onSpend={onSpend} userId={userId} range={range} category={selected.category} deviceRows={deviceRows} />
   </>;
-  if (!total) return <Text style={styles.body}>No spending this month yet.</Text>;
+  if (!total) return <Text style={styles.body}>No spending in this period.</Text>;
   const pie = chart === 'Pie';
   return <>
     <View style={styles.summary}>

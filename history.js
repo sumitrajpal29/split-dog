@@ -65,3 +65,31 @@ export function reverseGuestChange(group, event, newId) {
   const linked = group.history.map((h, i) => i === index ? { ...h, expense_id: id } : h);
   return { ...group, entries, history: logChange({ ...group, history: linked }, live, prior) };
 }
+
+export function convertGuestPurchase(items, original, target, entry, oneOff) {
+  const purchase = items.find(item => item.kind === 'personal' && item.id === original.id && !item.claimedBy);
+  if (!purchase || !same(purchase, original)) throw Error('Purchase changed. Reopen it before converting.');
+  const group = target ? items.find(item => item.id === target.id && item.members && !item.claimedBy)
+    : { ...oneOff, entries: [] };
+  if (!group || (target && !same(group.members, target.members)) || group.entries.some(e => e.id === entry.id))
+    throw Error('Group changed. Reopen the purchase and try again.');
+  const history = logChange(group, null, entry);
+  history[0] = { ...history[0], action: 'converted', purchase };
+  const updated = { ...group, entries: [entry, ...group.entries], history };
+  return [...items.filter(item => item !== purchase && item !== group), updated];
+}
+
+export function undoDeviceHistory(items, event, newId) {
+  const group = items.find(item => item.id === event.group_id && !item.claimedBy);
+  if (!group) throw Error('Group unavailable. Refresh and try again.');
+  if (event.action === 'restored') throw Error('Already restored to Personal.');
+  const updated = reverseGuestChange(group, event, newId);
+  const result = items.map(item => item === group ? updated : item);
+  if (event.action === 'converted') {
+    const purchase = event.source.purchase;
+    if (!purchase || items.some(item => item.id === purchase.id)) throw Error('Original purchase unavailable or already restored.');
+    updated.history[0].action = 'restored';
+    result.push(purchase);
+  }
+  return result;
+}

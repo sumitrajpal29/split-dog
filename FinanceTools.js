@@ -1,11 +1,8 @@
-import { ExpenseDays } from './ExpenseDays';
-import { PurchaseOptions } from './PersonalHistory';
-import { personalRow } from './spending';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Clipboard, Text, View } from 'react-native';
 import { supabase } from './supabaseClient';
 import { parseMoney } from './ledger';
-import { listPersonalExpenses, readMonthlyRecap, watchLedger } from './ledgerStore';
+import { readMonthlyRecap, watchLedger } from './ledgerStore';
 import { money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
 async function rows(query) {
@@ -19,7 +16,6 @@ function validDate(value) {
 }
 
 export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addIncome = false}) {
-  const [purchase, setPurchase] = useState(null);
   const [tab,setTab]=useState(initialTab);
   const [asOf,setAsOf]=useState(today);
   const [date,setDate]=useState(today);
@@ -27,7 +23,6 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
   const [form,setForm]=useState(addIncome ? { action: 'Income' } : null);
   const [error,setError]=useState('');
   const [revision,setRevision]=useState(0);
-  const [pages,setPages]=useState(1);
   const [bankAccounts, setBankAccounts] = useState(null);
   const [accountError, setAccountError] = useState('');
   const needsAccounts = accounts == null && (form?.action === 'Income' || form?.action === 'Update holding');
@@ -57,28 +52,22 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
             rows(supabase.from('holdings').select('id,name,kind').eq('owner_id',userId).order('name'))]);
         } else if(tab==='UPI'){
           result.profile=await rows(supabase.from('payment_profiles').select('upi_id,share_with_participants').eq('owner_id',userId).maybeSingle());
-        } else {
-          result.entries=[];let cursor=null;
-          for(let i=0;i<pages;i++){const page=await listPersonalExpenses(supabase,userId,cursor);result.entries.push(...page.items);cursor=page.nextCursor;if(!cursor)break;}
-          result.more=!!cursor;
         }
         if(alive&&ticket===version){setData(result);setError('');}
       }catch(e){if(alive&&ticket===version)setError(e.message);}
     }
     void refresh();const stop=watchLedger(supabase,{userId},refresh);
     return()=>{alive=false;stop();};
-  },[userId,tab,asOf,revision,pages]);
+  },[userId,tab,asOf,revision]);
   const closeForm = () => addIncome ? onClose() : setForm(null);
   const done = () => { closeForm(); setRevision(n => n + 1); };
   if (needsAccounts && !bankAccounts) return <Dialog title={form.action} onClose={closeForm}>
     {accountError ? <><Text accessibilityRole="alert" style={styles.error}>{accountError}</Text>
       <Button title="Retry" onPress={() => setRevision(n => n + 1)} /></> : <ActivityIndicator />}
   </Dialog>;
-  if (purchase) return <PurchaseOptions userId={userId} row={purchase}
-    onClose={() => { setPurchase(null); setRevision(n => n + 1); }} />;
   if(form)return <FinanceForm userId={userId} accounts={accounts ?? bankAccounts ?? []} form={form} date={asOf} onClose={closeForm} onSaved={done}/>;
   return <Dialog title="My finances" onClose={onClose}>
-    <Chips choices={['Budget','History','Net worth','UPI'].map(id=>({id,label:id}))} selected={[tab]} onSelect={id=>{if(tab!==id){setData(null);setTab(id);}}}/>
+    <Chips choices={['Budget','Net worth','UPI'].map(id=>({id,label:id}))} selected={[tab]} onSelect={id=>{if(tab!==id){setData(null);setTab(id);}}}/>
     {['Budget','Net worth'].includes(tab)&&<><Field label={tab==='Budget'?'Month (enter any date)':'As of (YYYY-MM-DD)'} value={date} onChangeText={setDate}/>
       {date!==asOf&&<Button title="Show date" secondary onPress={()=>{if(validDate(date)){setAsOf(date);setError('');}else setError('Use YYYY-MM-DD.');}}/>}</>}
     {!!error&&<><Text style={styles.error}>{error}</Text><Button title="Retry" secondary onPress={()=>setRevision(n=>n+1)}/></>}
@@ -91,9 +80,6 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
       {data.recap.categories.map(c=><Text key={c.category??'-'} style={styles.body}>{c.category??'Uncategorized'} · {money(Number(c.amount_paise))} · {c.split_count} splits</Text>)}
       {data.income.map(i=><Text key={i.id} style={styles.small}>{i.received_on} · {i.description} · {money(i.amount_paise)}</Text>)}
     </>}
-    {data?.entries&&tab==='History'&&<>{!data.entries.length&&<Text style={styles.body}>No personal purchases yet.</Text>}
-      <ExpenseDays rows={data.entries.map(personalRow)} onSpend={setPurchase} />
-      {data.more&&<Button title="Older purchases" onPress={()=>setPages(n=>n+1)}/>}</>}
     {data?.worth&&tab==='Net worth'&&<>
       <Text style={styles.heading}>{money(data.worth.reduce((sum,r)=>sum+Number(r.value_paise),0))}</Text>
       <Text style={styles.small}>Tracked assets less liabilities on {asOf}</Text>

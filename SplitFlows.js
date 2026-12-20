@@ -10,7 +10,7 @@ import { enqueueExpense, flushExpenses, pendingExpenses } from './expenseQueue';
 import { supabase } from './supabaseClient';
 import { invitationLink } from './invitations';
 import { parseMoney, splitAmount, suggestPayments } from './ledger';
-import { splitForEdit, savePrivateDetails, deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
+import { convertPurchase, splitForEdit, savePrivateDetails, deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
 import { IconButton, money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
 async function request(query) {
@@ -43,13 +43,15 @@ function cleaned(tags) {
   return Object.fromEntries(Object.entries(tags).map(([k,v]) => [k,v.trim().toLowerCase().replace(/\s+/g,'_') || null]));
 }
 
-export function QuickAdd({ userId, group, original, onPersonalChange, initialMode = 'Personal', deviceGroups = [], onLocal, onSaved, onClose }) {
+export function QuickAdd({ userId, group, original, onConvert, onPersonalChange, initialMode = 'Personal', deviceGroups = [], onLocal, onSaved, onClose }) {
   const [mode, setMode] = useState(group ? 'Split' : initialMode);
+  const converting = !!original && !group && mode === 'Split';
+  const [confirming, setConfirming] = useState(false);
   const [description, setDescription] = useState(original?.description??'');
   const [amount, setAmount] = useState(original?((original.amount_paise ?? original.amount)/100).toFixed(2):'');
   const [date,setDate] = useState(original?.spent_on??original?.spentOn??today());
   const [names,setNames] = useState('');
-  const [method,setMethod] = useState(original?({equal:'Equal',percent:'Percent',exact:'Exact'})[original.split_method]:'Equal');
+  const [method,setMethod] = useState(original?.split_method?({equal:'Equal',percent:'Percent',exact:'Exact'})[original.split_method]:'Equal');
   const [values,setValues] = useState(()=>Object.fromEntries((original?.expense_shares??[]).map(s=>[s.member_id,
     ((original.split_method==='percent'?s.percentage_basis_points:s.amount_paise)/100).toFixed(2)])));
   const [included,setIncluded]=useState(original?.expense_shares?.map(s=>s.member_id)??null);
@@ -119,15 +121,27 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
       await enqueueExpense(userId,{mode,entry,details});
     } else {
       // A private-only edit must never rebalance a split or write group history.
-      if (original && sharedFields === initialFields.current) {
+      if (group && original && sharedFields === initialFields.current) {
         await saveNotes(details);
         onClose();
         return;
       }
       if (members.length<2 || (!selectedGroup && new Set(members.map(m=>m.name.toLowerCase())).size!==members.length)) throw Error('Add at least one other person and use distinct names.');
-      const entry={id:original?.id??entryId,updatedAt:original?.updated_at,kind:'expense',createdAt:Date.now(),description:description.trim(),spentOn:date,amount:total,
+      const entry={id:converting ? entryId : original?.id??entryId,updatedAt:original?.updated_at,kind:'expense',createdAt:Date.now(),description:description.trim(),spentOn:date,amount:total,
         payer:paidBy,mode:method,values,shares:splitAmount(total,method,participants.map(m=>m.id),values)};
       const ledger={id:groupId,name:entry.description,kind:'one_off',self,members,entries:[entry]};
+      if (converting) {
+        if (chosen && !selectedGroup) throw Error('Group unavailable. Choose a group again.');
+        if (!confirming) { setConfirming(true); return; }
+        if (userId) {
+          await convertPurchase(supabase, original, entry, selectedGroup?.id ?? null, members, self, details, account);
+        } else {
+          await onConvert(original, selectedGroup, { ...entry, ...details, accountId: paidBy === self ? account : null }, ledger);
+        }
+        void rememberCategory(userId, details.category);
+        onClose();
+        return;
+      }
       if (!userId) { entry.category = details.category; await (selectedGroup ? onLocal(entry, selectedGroup.id) : onLocal(ledger)); void rememberCategory(null, details.category); return; }
       if (original) {
         const notesChanged = await saveNotes(details);
@@ -146,8 +160,20 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
     onSaved?.(mode);
     onClose();
   }
+  if (confirming) return <Dialog title="Save as split?" onClose={() => { if (!busy) setConfirming(false); }}>
+    <View style={styles.card}>
+      <Text style={styles.label}>{description.trim()} · {money(total)}</Text>
+      <Text style={styles.body}>{selectedGroup?.name ?? members.map(m => m.name).join(', ')}</Text>
+      <Text style={styles.body}>Paid by {members.find(m => m.id === paidBy)?.name} · {date}</Text>
+      <Text style={styles.label}>Your share · {money(shares?.find(s => s.member === self)?.amount ?? 0)}</Text>
+    </View>
+    <Text style={styles.body}>This replaces your personal purchase. Group members can see the bill and shares. Your category and notes stay private.</Text>
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    <Button title={busy ? 'Saving…' : 'Confirm split'} disabled={busy} onPress={() => run(save)} />
+    <Button secondary title="Back to edit" disabled={busy} onPress={() => setConfirming(false)} />
+  </Dialog>;
   return <Dialog title={original ? "Edit expense" : group?.name ?? (mode === 'Split' ? 'Add split' : 'Add expense')} onClose={()=>{if(!busy)onClose();}}>
-    {!group && !original && <Chips choices={['Personal','Split'].map(id=>({id,label:id}))} selected={[mode]} onSelect={setMode} />}
+    {!group && <Chips choices={['Personal','Split'].map(id=>({id,label:id}))} selected={[mode]} onSelect={setMode} />}
     <Field label="Amount (₹)" numeric value={amount} onChangeText={setAmount} />
       <Field label="Description" value={description} onChangeText={setDescription} placeholder="Lunch" />
       <Field label="Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
@@ -164,13 +190,13 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
         {method!=='Equal' && participants.map(m=><Field key={m.id} numeric label={m.name+(method==='Exact'?' (₹)':' (%)')} value={values[m.id] ?? ''} onChangeText={v=>setValues({...values,[m.id]:v})} />)}
         {shares && <Text style={styles.small}>{shares.map((s,i)=>participants[i].name+' '+money(s.amount)).join(' · ')}</Text>}
       </>}
-      {(mode==='Personal' || userId) && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
+      {(mode==='Personal' || userId || converting) && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
         {detail && <><TagFields tags={tags} onChange={setTags} />
-          {(mode==='Personal'||(!original && paidBy===self))&&accounts.length>0&&<><Text style={styles.label}>Payment account</Text>
+          {(mode==='Personal'||((!original || converting) && paidBy===self))&&accounts.length>0&&<><Text style={styles.label}>Payment account</Text>
           <Chips choices={[{id:null,label:'Untracked'},...accounts.map(a=>({id:a.id,label:a.name}))]} selected={[account]} onSelect={setAccount}/></>}</>}</>}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <Button title={busy?'Saving…':original?'Save changes':!userId?'Save on this device':mode==='Personal'?'Save personal expense':'Save split'} disabled={busy} onPress={()=>run(save)} />
-    {original && <DeleteExpense operation={operation} entry={original} shared={!!group} onDelete={async () => {
+      <Button title={busy?'Saving…':converting?'Save as split':original?'Save changes':!userId?'Save on this device':mode==='Personal'?'Save personal expense':'Save split'} disabled={busy} onPress={()=>run(save)} />
+    {original && !converting && <DeleteExpense operation={operation} entry={original} shared={!!group} onDelete={async () => {
       if (group) await deleteGroupExpense(supabase, group.id, original);
       else if (userId) await deletePersonalExpense(supabase, userId, original);
       else await onPersonalChange(original, null);
@@ -421,6 +447,7 @@ function Snapshot({ item, label }) {
 }
 
 function undoMessage(event) {
+  if (event.action === 'converted') return 'Remove this split and restore the original personal purchase? Only the original owner can undo this conversion.';
   const item = event.previous ?? event.current_entry;
   const label = item.description + ' · ' + money(item.amount);
   if (event.action === 'added') return 'Delete ' + label + '?';
@@ -458,6 +485,7 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
       const last = userId ? await request(supabase.from('split_history').select('*,groups(name)')
         .eq('group_id', event.group_id).eq('expense_id', event.expense_id).order('id',{ascending:false}).limit(1).maybeSingle())
         : rows.find(h => h.group_id === event.group_id && h.expense_id === event.expense_id);
+      if (last?.action === 'restored') throw Error('This purchase has returned to its owner’s Personal tab.');
       if (last?.action === 'deleted') return setConfirm(last);
       throw Error('This expense is no longer available.');
     }
@@ -482,7 +510,7 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
     <Text style={styles.label}>{confirm.groups?.name}</Text>
     <Text style={styles.body}>{undoMessage(confirm)}</Text>
     <Text style={styles.small}>This updates group balances and records a new history entry. Repayments stay unchanged.</Text>
-    {userId && confirm.action !== 'edited' && <Text style={styles.small}>Deleted private notes and payment account links cannot be recovered.</Text>}
+    {userId && ['added','deleted'].includes(confirm.action) && <Text style={styles.small}>Deleted private notes and payment account links cannot be recovered.</Text>}
     {!!error && <Text style={styles.error}>{error}</Text>}
     <Button title="Confirm undo" disabled={busy} onPress={() => run(() => undo(confirm))} />
     <Button title="Cancel" secondary disabled={busy} onPress={dismiss} />
@@ -506,7 +534,7 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
           {superseded && <Text style={styles.small}>Only the latest change can be undone.</Text>}
         </Pressable>
         <View style={{ position: 'absolute', top: 12, right: 12 }}>
-          <IconButton icon="undo-variant" label={'Undo · ' + (event.current_entry ?? event.previous).description} disabled={busy || superseded}
+          <IconButton icon="undo-variant" label={'Undo · ' + (event.current_entry ?? event.previous).description} disabled={busy || superseded || event.action === 'restored'}
             onPress={() => run(async () => setConfirm(event))} />
         </View>
       </View>;

@@ -46,7 +46,7 @@ test('suggestions include defaults, deduplicate and filter custom tags', () => {
   assert.deepEqual(suggestions('new category', []), []);
 });
 
-import { pieSlices, sliceAt, visibleTabs } from './categories.js';
+import { pressedSlice, pieSlices, sliceAt, visibleTabs } from './categories.js';
 import { categoryExpenses } from './ledgerStore.js';
 
 test('tab preferences keep a usable navigation bar', () => {
@@ -82,4 +82,15 @@ test('monthly detail includes only matching private notes and own shares, includ
   const amounts = async key => (await categoryExpenses(client, 'me', '2026-12', key)).map(row => row.amount);
   assert.deepEqual(await amounts(null), [25]);
   assert.deepEqual(await amounts('food'), [44]);
+});
+
+test('native presses and scaled web clicks open the same category directly', () => {
+  const rows = ['food', null, 'rent', 'travel'].map(category => ({ category, amount_paise: 25 }));
+  const slices = pieSlices(rows, 100);
+  const bounds = { left: 30, top: 500, width: 300, height: 300 };
+  [[150, 50], [150, 150], [50, 150], [50, 50]].forEach(([x, y], i) => {
+    assert.equal(pressedSlice(slices, { locationX: x, locationY: y }, 100), rows[i]);
+    assert.equal(pressedSlice(slices, { clientX: 30 + 1.5 * x, clientY: 500 + 1.5 * y }, 100, bounds), rows[i]);
+  });
+  assert.equal(pressedSlice(slices, { locationX: 0, locationY: 0 }, 100), undefined);
 });

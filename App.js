@@ -8,7 +8,7 @@ import { balancesFor, parseMoney, splitAmount, suggestPayments } from './ledger.
 import { getSupabaseStatus } from './supabaseStatus.js';
 import { clientForAccount, supabase, watchSession } from './supabaseClient';
 import { resumeGoogleSignIn, signInWithGoogle } from './googleAuth';
-import { readMonthlyRecap, savePersonalExpense, watchLedger } from './ledgerStore.js';
+import { deleteGroupExpense, deletePersonalExpense, splitForEdit, readMonthlyRecap, savePersonalExpense, watchLedger } from './ledgerStore.js';
 
 import { reconcileReminders, saveDays, selectedDays, supportsReminders } from './cardReminders';
 
@@ -18,7 +18,7 @@ import { changeGuestPersonal, addGuestItem, guestItems, writeGuestEntry } from '
 import { GuestImports, JoinGroup } from './GuestTransfers';
 import { inviteCode } from './invitations';
 import { PersonalHistory, PersonalOverview } from './PersonalHistory';
-import { DeleteExpense, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
+import { CloudDetail, PrivateNote, useSave, DeleteExpense, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
 
 
 function GroupForm({ onSave, onClose }) {
@@ -556,6 +556,28 @@ function DatabaseStatus() {
   </View>;
 }
 
+function SpendingActions({ row, userId, onClose, onEdit, onOpenGroup, onNote, onDelete }) {
+  const operation = useSave();
+  const { busy, error, run } = operation;
+  return <Dialog title="Expense options" onClose={() => { if (!busy) onClose(); }}>
+    <View style={styles.card}>
+      <Text style={styles.label}>{row.description}</Text>
+      <Text style={styles.body}>{row.day} · {categoryLabel(row.category)}</Text>
+      <Text style={styles.label}>{row.shared ? 'Your share · ' : ''}{money(row.amount)}</Text>
+      {row.shared && <Text style={styles.small}>Editing or deleting affects the whole split.</Text>}
+    </View>
+    {row.shared && <Button secondary disabled={busy} title={'Open ' + row.group.name} onPress={onOpenGroup} />}
+    {row.shared && userId && <Button secondary disabled={busy} title="My category and details" onPress={onNote} />}
+    <Button disabled={busy} title="Edit expense" onPress={() => run(async () => {
+      const edit = row.shared && userId ? await splitForEdit(supabase, row.group, row.original)
+        : { group: row.group, entry: row.original };
+      onEdit(edit);
+    })} />
+    <DeleteExpense entry={row.original} shared={row.shared} operation={operation} onDelete={onDelete} />
+    {!!error && <Text style={styles.error}>{error}</Text>}
+  </Dialog>;
+}
+
 function MenuItem({ title, onPress }) {
   return <Pressable accessibilityRole="button" onPress={onPress} style={styles.listRow}>
     <Text style={styles.body}>{title}</Text>
@@ -646,7 +668,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   </View></SafeAreaView>;
   const available = groups.filter(item => !item.claimedBy || item.claimedBy === session?.user.id);
   const deviceGroups = available.filter(item => item.members && !item.claimedBy);
-  const group = tab === 'Split' && !session && deviceGroups.find(item => item.id === active);
+  const group = !session && deviceGroups.find(item => item.id === active);
   const deviceBalances = !session && tab === 'Split' && !group
     ? deviceGroups.map(item => ({ ...item, balance: balancesFor(item)[item.self ?? item.members[0].id] ?? 0 }))
     : [];
@@ -673,7 +695,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   function saveEntry(entry) {
     if (writing.current) return;
     writing.current = true;
-    writeGuestEntry(group.id, entry, dialog.entry).then(next => {
+    writeGuestEntry((dialog.group ?? group).id, entry, dialog.entry).then(next => {
       setGroups(next); setDialog(null); setError('');
     }).catch(issue => setError(issue.message)).finally(() => { writing.current = false; });
   }
@@ -690,7 +712,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {group ? <>
         <View style={styles.hero}>
-          <Button secondary title="Back to splits" onPress={() => setActive(null)} />
+          <Button secondary title={tab === 'Personal' ? 'Back to Personal' : 'Back to splits'} onPress={() => setActive(null)} />
           <Text style={styles.heading}>{group.name}</Text>
           <Text style={styles.body}>{group.members.length} members · INR</Text>
           <Button title="+ Add expense" onPress={() => setDialog({ type: 'quick', group })} />
@@ -725,7 +747,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
         {showPersonal && <PersonalOverview chart={settings.chart} analytics={dialog?.type === 'analytics'} onClose={() => setDialog(null)}
           userId={userId} items={available}
           revision={cloudVersion} onAdd={() => setDialog({ type: 'quick', mode: 'Personal' })}
-          onEdit={entry => setDialog({ type: "editPersonal", entry })} onHistory={() => openDialog('personalHistory')} />}
+          onSpend={row => setDialog({ type: 'spend', row })} onHistory={() => openDialog('personalHistory')} />}
       </> : <>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.heading}>Split</Text>
@@ -744,7 +766,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       </>}
       {userId && <PendingSync userId={userId} onSynced={refreshCloud} />}
     </ScrollView>
-    <View style={styles.tabBar}>
+    {visible.length > 1 && <View style={styles.tabBar}>
       <View style={[styles.shellWidth, styles.row]}>
         {visible.map(label => <Pressable key={label} accessibilityRole="tab"
           accessibilityState={{ selected: tab === label }} onPress={() => selectTab(label)}
@@ -752,7 +774,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
           <Text style={[styles.tabLabel, tab === label && styles.tabLabelSelected]}>{label}</Text>
         </Pressable>)}
       </View>
-    </View>
+    </View>}
     {dialog?.type === 'settings' && <Dialog title="Settings" onClose={closeDialog}>
       <Text style={styles.section}>Analytics chart</Text>
       <Chips choices={['Bar', 'Pie'].map(id => ({ id, label: id + ' chart' }))}
@@ -803,7 +825,29 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     {dialog?.type === 'quick' && <QuickAdd userId={userId} initialMode={dialog.mode} group={dialog.group}
       deviceGroups={deviceGroups} onClose={closeDialog} onSaved={mode => { setTab(mode); refreshCloud(); }} onLocal={saveQuickLocal} />}
     {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={deviceGroups} onClose={closeDialog} />}
-    {dialog?.type === 'editPersonal' && <QuickAdd userId={userId} original={dialog.entry}
+    {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={closeDialog}
+      onEdit={edit => setDialog({ type: edit.group && !userId ? 'expense' : 'editPersonal', ...edit })}
+      onNote={() => setDialog({ type: 'spendNote', row: dialog.row })}
+      onOpenGroup={() => {
+        if (userId) setDialog({ type: 'spendGroup', group: dialog.row.group });
+        else { setActive(dialog.row.group.id); closeDialog(); }
+      }}
+      onDelete={async () => {
+        const { original, group } = dialog.row;
+        if (userId) {
+          if (group) await deleteGroupExpense(supabase, group.id, original);
+          else await deletePersonalExpense(supabase, userId, original);
+          refreshCloud();
+        } else {
+          setGroups(await (group ? writeGuestEntry(group.id, null, original) : changeGuestPersonal(original, null)));
+        }
+        closeDialog();
+      }} />}
+    {dialog?.type === 'spendGroup' && <CloudDetail userId={userId} group={dialog.group}
+      onClose={() => { refreshCloud(); closeDialog(); }} />}
+    {dialog?.type === 'spendNote' && <PrivateNote userId={userId} groupId={dialog.row.group.id}
+      expense={dialog.row.original} onClose={() => { refreshCloud(); closeDialog(); }} />}
+    {dialog?.type === 'editPersonal' && <QuickAdd group={dialog.group} userId={userId} original={dialog.entry}
       onPersonalChange={async (entry, changes) => setGroups(await changeGuestPersonal(entry, changes))}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
     {dialog?.type === 'personalHistory' && session && <PersonalHistory userId={session.user.id} onClose={()=>setDialog(null)} />}
@@ -830,9 +874,9 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       if(error)throw error;
       refreshCloud();setTab('Split');setDialog(null);
     }} />}
-    {dialog?.type === 'expense' && <ExpenseForm group={group} entry={dialog.entry} onClose={() => setDialog(null)} onSave={saveEntry}
+    {dialog?.type === 'expense' && <ExpenseForm group={dialog.group ?? group} entry={dialog.entry} onClose={() => setDialog(null)} onSave={saveEntry}
       onDelete={async () => {
-        setGroups(await writeGuestEntry(group.id, null, dialog.entry));
+        setGroups(await writeGuestEntry((dialog.group ?? group).id, null, dialog.entry));
         closeDialog();
       }} />}
     {dialog?.type === 'payment' && <PaymentForm upi={guestUpi} group={group} payment={dialog.payment} onClose={() => setDialog(null)} onSave={saveEntry} />}

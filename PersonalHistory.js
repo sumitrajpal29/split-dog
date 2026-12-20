@@ -1,9 +1,10 @@
+import { deviceSpending, spendingDays } from './spending';
 import { categoryLabel, deviceCategories, categoryKey, pieSlices, pressedSlice } from './categories';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, Text, View } from 'react-native';
 import { QuickAdd } from './SplitFlows';
 import { supabase } from './supabaseClient';
-import { categoryExpenses, listPersonalExpenses, listRecentSplitShares, readMonthlyRecap, watchLedger } from './ledgerStore';
+import { categoryExpenses, listPersonalExpenses, spendingPage, readMonthlyRecap, watchLedger } from './ledgerStore';
 import { Button, Dialog, money, styles, today } from './ui';
 
 export function PersonalHistory({ userId, onClose }) {
@@ -47,12 +48,14 @@ export function PersonalHistory({ userId, onClose }) {
   </Dialog>;
 }
 
-const recentLimit = 5;
+const tag = { backgroundColor: '#eef1f4', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, maxWidth: '100%' };
 
-export function PersonalOverview({ chart, analytics, onClose, userId, items, revision, onAdd, onEdit, onHistory }) {
+export function PersonalOverview({ chart, analytics, onClose, userId, items, revision, onAdd, onSpend, onHistory }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [pages, setPages] = useState(1);
+  const [loading, setLoading] = useState(false);
   const month = today().slice(0, 7);
   useEffect(() => {
     if (!userId) return;
@@ -60,50 +63,35 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
     async function refresh() {
       const ticket = ++version;
       try {
-        const [recap, personal, shared] = await Promise.all([
+        setLoading(true);
+        const [recap, first] = await Promise.all([
           readMonthlyRecap(supabase, month + '-01'),
-          listPersonalExpenses(supabase, userId),
-          listRecentSplitShares(supabase, userId, recentLimit),
+          spendingPage(supabase, userId),
         ]);
+        const rows = first.rows;
+        let before = first.before;
+        for (let i = 1; i < pages && before && ticket === version; i++) {
+          const older = await spendingPage(supabase, userId, before);
+          rows.push(...older.rows);
+          before = older.before;
+        }
         if (ticket !== version) return;
-        setData({
-          amount: Number(recap.spending_paise),
-          categories: recap.categories,
-          rows: [
-            ...personal.items.slice(0, recentLimit).map(entry => ({
-              original: entry, id: entry.id, description: entry.description, amount: Number(entry.amount_paise), day: entry.spent_on,
-            })),
-            ...shared.map(entry => ({
-              id: entry.id, description: entry.description, day: entry.spent_on, shared: true,
-              amount: Number(entry.expense_shares[0].amount_paise),
-            })),
-          ],
-        });
+        setData({ amount: Number(recap.spending_paise), categories: recap.categories, rows, more: !!before });
         setError('');
       } catch (issue) {
         if (ticket === version) setError(issue.message || 'Could not load spending.');
-      }
+      } finally { if (ticket === version) setLoading(false); }
     }
     void refresh();
     const stop = watchLedger(supabase, { userId }, refresh);
     const foreground = AppState.addEventListener('change', state => { if (state === 'active') void refresh(); });
     return () => { version++; stop(); foreground.remove(); };
-  }, [userId, revision, month, retry]);
+  }, [userId, revision, month, retry, pages]);
 
-  const deviceRows = userId ? [] : items.flatMap(item => {
-    if (item.kind === 'personal') return [{ category: item.category, original: item, id: item.id, description: item.description, amount: item.amount, day: item.spentOn }];
-    if (!item.members) return [];
-    const self = item.self ?? item.members[0].id;
-    return item.entries.filter(entry => entry.kind === 'expense').flatMap(entry => {
-      const share = entry.shares.find(value => value.member === self);
-      return share ? [{ category: entry.category, id: entry.id, description: entry.description, amount: share.amount,
-        day: entry.spentOn ?? deviceDate(entry.createdAt), shared: true }] : [];
-    });
-  });
+  const deviceRows = userId ? [] : deviceSpending(items);
   const amount = userId ? data?.amount
     : deviceRows.reduce((sum, row) => row.day?.startsWith(month) ? sum + row.amount : sum, 0);
-  const rows = [...(userId ? data?.rows ?? [] : deviceRows)]
-    .sort((a, b) => (b.day ?? '').localeCompare(a.day ?? '')).slice(0, userId ? recentLimit : undefined);
+  const rows = userId ? data?.rows ?? [] : deviceRows;
   const monthLabel = new Date(month + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
   return <>
     {analytics && <Dialog title="Analytics" onClose={onClose}>
@@ -124,24 +112,28 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
       <Button title="Retry" secondary onPress={() => setRetry(n => n + 1)} /></>}
     {userId && !data && !error && <ActivityIndicator />}
     {(!userId || data) && rows.length === 0 && <Text style={styles.small}>Your spending will appear here.</Text>}
-    {rows.map(row => <View key={(row.shared ? 'split:' : 'personal:') + row.id} style={[styles.listRow, styles.row]}>
-      <View style={styles.flex}>
-        <Text style={styles.label}>{row.description}</Text>
-        <Text style={styles.small}>{row.day} · {row.shared ? 'Your share' : 'Personal'}</Text>
-      </View>
-      <View>
-        <Text style={styles.label}>{money(row.amount)}</Text>
-        {!row.shared && <Button secondary title="Edit or delete" onPress={() => onEdit(row.original)} />}
-      </View>
+    {spendingDays(rows).map(([day, entries]) => <View key={day} style={styles.card}>
+      <Text style={styles.label}>{day ? new Date(day + 'T00:00:00').toLocaleDateString('en-IN',
+        { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : 'Unknown date'}</Text>
+      {entries.map(row => <Pressable key={(row.group?.id ?? 'personal') + ':' + row.id}
+        accessibilityRole="button" onPress={() => onSpend(row)} style={[styles.listRow, styles.row]}>
+        <View style={styles.flex}>
+          <Text style={styles.label}>{row.description}</Text>
+          <View style={[styles.wrap, { marginTop: 5 }]}>
+            {row.shared && <Text style={[styles.small, tag, { backgroundColor: '#d9f3e8' }]}>{row.group.name}</Text>}
+            <Text style={[styles.small, tag]}>{categoryLabel(row.category)}</Text>
+          </View>
+        </View>
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text style={styles.label}>{money(row.amount)} ›</Text>
+          {row.shared && <Text style={styles.small}>Your share</Text>}
+        </View>
+      </Pressable>)}
     </View>)}
+    {userId && data?.more && <Button secondary title={loading ? 'Loading…' : 'Older spending'}
+      disabled={loading} onPress={() => setPages(n => n + 1)} />}
     {userId && data && <Button title="Personal expense history" secondary onPress={onHistory} />}
   </>;
-}
-
-function deviceDate(timestamp) {
-  const date = new Date(timestamp);
-  if (!Number.isFinite(+date)) return '';
-  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
 }
 
 const palette = ['#137965', '#d88429', '#5466c2', '#c64d70', '#1886a1', '#8661a6', '#849633'];

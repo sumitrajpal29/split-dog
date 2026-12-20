@@ -14,7 +14,7 @@ async function request(query) {
   return data;
 }
 
-function useSave() {
+export function useSave() {
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -223,7 +223,7 @@ export function CloudLedgers({ userId, revision, onAdd }) {
   </>;
 }
 
-function CloudDetail({ userId,group: initialGroup,onClose }) {
+export function CloudDetail({ userId,group: initialGroup,onClose }) {
   const [group,setGroup]=useState(initialGroup);
   const [data,setData]=useState(null);
   const [revision,setRevision]=useState(0);
@@ -278,7 +278,7 @@ function CloudDetail({ userId,group: initialGroup,onClose }) {
   </Dialog>;
 }
 
-function PrivateNote({ userId, groupId, expense, onClose }) {
+export function PrivateNote({ userId, groupId, expense, onClose }) {
   const [tags, setTags] = useState(null);
   const [loadError, setLoadError] = useState('');
   const { busy, error, run } = useSave();

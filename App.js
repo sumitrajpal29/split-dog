@@ -1,5 +1,5 @@
 import { CategoryField, rememberCategory } from './CategoryField';
-import { categoryKey, tabs, visibleTabs } from './categories';
+import { categoryKey, categoryLabel, tabs, visibleTabs } from './categories';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Clipboard, AppState, ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';

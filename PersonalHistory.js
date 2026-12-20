@@ -125,29 +125,36 @@ export function PersonalOverview({ chart, analytics, onClose, userId, items, rev
 
 const palette = ['#137965', '#d88429', '#5466c2', '#c64d70', '#1886a1', '#8661a6', '#849633'];
 
-function SpendingPie({ slices, onSelect }) {
+function SpendingPie({ slices }) {
+  const [preview, setPreview] = useState(null);
+  const active = slices.find(({ row }) => preview && row.category === preview.category);
   const radius = 100;
   const disk = { width: radius * 2, height: radius * 2 };
   // Clip a rotating semicircle to the right half. Each piece spans at most 180°.
-  return <Pressable accessible={false} style={{ ...disk, alignSelf: 'center' }} onPress={event => {
-    const bounds = Platform.OS === 'web' ? event.currentTarget.getBoundingClientRect() : null;
-    const row = pressedSlice(slices, event.nativeEvent, radius, bounds);
-    if (row) onSelect(row);
-  }}>
-    <View pointerEvents="none" style={disk}>
-      {slices.map(({ start, end }, index) => {
-        const parts = end - start > 180 ? [start, start + 180] : [start];
-        return parts.map(angle => <View key={angle} style={{ ...disk, position: 'absolute', transform: [{ rotate: angle + 'deg' }] }}>
-          <View style={{ marginLeft: radius, width: radius, height: radius * 2, overflow: 'hidden' }}>
-            <View style={{ ...disk, marginLeft: -radius, transform: [{ rotate: Math.min(180, end - angle) + 'deg' }] }}>
-              <View style={{ width: radius, height: radius * 2, borderTopLeftRadius: radius,
-                borderBottomLeftRadius: radius, backgroundColor: palette[index % palette.length] }} />
+  return <>
+    <Pressable accessible={false} style={{ ...disk, alignSelf: 'center' }} onPress={event => {
+      const bounds = Platform.OS === 'web' ? event.currentTarget.getBoundingClientRect() : null;
+      const row = pressedSlice(slices, event.nativeEvent, radius, bounds);
+      if (row) setPreview(row);
+    }}>
+      <View pointerEvents="none" style={disk}>
+        {slices.map(({ start, end }, index) => {
+          const parts = end - start > 180 ? [start, start + 180] : [start];
+          return parts.map(angle => <View key={angle} style={{ ...disk, position: 'absolute', transform: [{ rotate: angle + 'deg' }] }}>
+            <View style={{ marginLeft: radius, width: radius, height: radius * 2, overflow: 'hidden' }}>
+              <View style={{ ...disk, marginLeft: -radius, transform: [{ rotate: Math.min(180, end - angle) + 'deg' }] }}>
+                <View style={{ width: radius, height: radius * 2, borderTopLeftRadius: radius,
+                  borderBottomLeftRadius: radius, backgroundColor: palette[index % palette.length] }} />
+              </View>
             </View>
-          </View>
-        </View>);
-      })}
-    </View>
-  </Pressable>;
+          </View>);
+        })}
+      </View>
+    </Pressable>
+    <Text accessibilityLiveRegion="polite" style={[active ? styles.label : styles.small, { textAlign: 'center', minHeight: 20 }]}>
+      {active ? categoryLabel(active.row.category) : 'Tap a slice to see its name.'}
+    </Text>
+  </>;
 }
 
 function SpendingList({ onSpend, userId, month, deviceRows, category }) {
@@ -196,8 +203,8 @@ function CategoryChart({ onSpend, total, categories, chart, userId, month, devic
       <Text style={styles.body}>Includes {money(shared)} as your share of splits</Text>
     </View>
     {pie ? <>
-      <SpendingPie slices={pieSlices(rows, total)} onSelect={setSelected} />
-      <Text style={styles.small}>Tap a slice or its label to see expenses.</Text>
+      <SpendingPie slices={pieSlices(rows, total)} />
+      <Text style={styles.small}>Tap a label below to see expenses.</Text>
       <View style={styles.wrap}>
         {rows.map((row, index) => <Pressable key={row.category ?? ''} accessibilityRole="button"
           onPress={() => setSelected(row)} style={[styles.chip, { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 6 }]}>

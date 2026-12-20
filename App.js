@@ -1,3 +1,4 @@
+import { UserError, userMessage } from './errors.js';
 import { ExpenseDays } from './ExpenseDays';
 import { groupActivity } from './spending';
 import { CategoryField, rememberCategory } from './CategoryField';
@@ -34,15 +35,17 @@ function GroupForm({ onSave, onClose }) {
     const names = people.split(',').map(person => person.trim()).filter(Boolean);
     names.unshift('You');
     if (!name.trim() || names.length < 2 || new Set(names.map(person => person.toLowerCase())).size !== names.length) {
-      setError('Enter a group name and at least two distinct member names.');
+      setError('Enter a group name and at least one other person. Use different names for everyone.');
       return;
     }
+    if (names.some(person => person.length > 100)) { setError('Keep each name within 100 characters.'); return; }
     setBusy(true);
+    setError('');
     try {
       const members = names.map(person => ({id:moneyId(), name:person}));
       await onSave({id, name:name.trim(), self:members[0].id, members, entries:[]});
     }
-    catch(e){setError(e.message);}
+    catch(e){setError(userMessage(e, 'group'));}
     finally{setBusy(false);}
   }
   return <Dialog title="New group" onClose={onClose}>
@@ -63,20 +66,21 @@ function ExpenseForm({ group, entry, onSave, onDelete, onClose }) {
   const [values, setValues] = useState(entry?.values ?? {});
   const [error, setError] = useState('');
   const choices = group.members.map(member => ({ id: member.id, label: member.name }));
-  function save() {
+  async function save() {
     const total = parseMoney(amount);
-    if (!description.trim() || total > 1000000000) {
-      setError('Enter a description and an amount up to ₹1,00,00,000.');
+    if (!description.trim()) { setError('Add a description for this expense.'); return; }
+    if (!Number.isSafeInteger(total) || total <= 0 || total > 1000000000) {
+      setError('Enter an amount between ₹0.01 and ₹1,00,00,000 with up to two decimal places.');
       return;
     }
     try {
       const ordered = group.members.map(member => member.id).filter(id => participants.includes(id));
       const shares = splitAmount(total, mode, ordered, values);
-      onSave({ id: entry?.id ?? moneyId(), kind: 'expense', createdAt: entry?.createdAt ?? Date.now(), spentOn: entry?.spentOn,
+      await onSave({ id: entry?.id ?? moneyId(), kind: 'expense', createdAt: entry?.createdAt ?? Date.now(), spentOn: entry?.spentOn,
         category: categoryKey(category), description: description.trim(), amount: total, payer, shares, mode, values });
       void rememberCategory(null, category);
     } catch (reason) {
-      setError(reason.message);
+      setError(userMessage(reason, 'save'));
     }
   }
   return <Dialog title={entry ? 'Edit expense' : 'Add expense'} onClose={onClose}>
@@ -103,13 +107,15 @@ function PaymentForm({ group, payment, onSave, onClose, upi }) {
   const [amount, setAmount] = useState((payment.amount / 100).toFixed(2));
   const [error, setError] = useState('');
   const member = id => group.members.find(person => person.id === id).name;
-  function save() {
+  async function save() {
     const units = parseMoney(amount);
     if (!Number.isSafeInteger(units) || units <= 0 || units > payment.amount) {
       setError('Enter an amount up to ' + money(payment.amount) + '.');
       return;
     }
-    onSave({ ...payment, amount: units, id: moneyId(), kind: 'payment', createdAt: Date.now() });
+    try {
+      await onSave({ ...payment, amount: units, id: moneyId(), kind: 'payment', createdAt: Date.now() });
+    } catch (issue) { setError(userMessage(issue, 'payment')); }
   }
   return <Dialog title="Record repayment" onClose={onClose}>
     <Text style={styles.body}>{member(payment.from)} paid {member(payment.to)}</Text>
@@ -132,10 +138,10 @@ function SignInForm({ onClose }) {
     setPending(true);
     setError('');
     try {
-      if (!supabase) throw Error('Connect a Supabase project to enable sign-in.');
+      if (!supabase) throw new UserError('Sign-in is unavailable right now. Try again later.');
       await signInWithGoogle();
     } catch (issue) {
-      setError(issue.message || 'Could not sign in with Google. Try again.');
+      setError(userMessage(issue, 'signIn'));
     } finally {
       inFlight.current = false;
       setPending(false);
@@ -165,7 +171,7 @@ function Account({ session, onClose }) {
       const { error: issue } = await supabase.auth.signOut({ scope: 'local' });
       if (issue) throw issue;
     } catch (issue) {
-      setError(issue.message || 'Could not sign out. Please try again.');
+      setError(userMessage(issue, 'signOut'));
     } finally {
       setSigningOut(false);
     }
@@ -220,7 +226,7 @@ function MoneyScreen({ userId, onClose }) {
           setError('');
         }
       } catch (issue) {
-        if (current && request === generation) setError(issue.message || 'Could not load accounts.');
+        if (current && request === generation) setError(userMessage(issue, 'accounts'));
       }
     }
     void refresh();
@@ -302,7 +308,7 @@ function LoanScreen({ accounts, userId, onClose }) {
           setError('');
         }
       } catch (issue) {
-        if (current && request === version) setError(issue.message || 'Could not load loans.');
+        if (current && request === version) setError(userMessage(issue, 'loans'));
       }
     }
     void refresh();
@@ -360,20 +366,20 @@ function LoanForm({ accounts, loan, item, onSaved, onClose }) {
     setError('');
     try {
       const parsedDate = new Date(date + 'T00:00:00Z');
-      if (!Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) throw Error('Enter a date as YYYY-MM-DD.');
+      if (!Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) throw new UserError('Enter a date as YYYY-MM-DD.');
       let result;
       if (item) {
         result = await supabase.rpc('pay_installment', { p_id: item.id, p_account: account, p_paid_on: date });
       } else {
         const amount = parseMoney(principal);
         const fee = parseMoney(charges);
-        if (!Number.isSafeInteger(amount + fee) || amount + fee <= 0) throw Error('Enter a valid principal and charges amount.');
+        if (!Number.isSafeInteger(amount + fee) || amount + fee <= 0) throw new UserError('Enter a valid principal and charges amount.');
         if (loan) {
-          if (amount > Number(loan.remaining_paise)) throw Error('Principal exceeds the remaining loan balance.');
+          if (amount > Number(loan.remaining_paise)) throw new UserError('Principal exceeds the remaining loan balance.');
           result = await supabase.from('loan_installments').upsert({ id, loan_id: loan.id, due_on: date,
             principal_paise: amount, charges_paise: fee }, { ignoreDuplicates: true });
         } else {
-          if (!name.trim() || date > today()) throw Error('Enter a loan name and a start date on or before today.');
+          if (!name.trim() || date > today()) throw new UserError('Enter a loan name and a start date on or before today.');
           result = await supabase.from('loans').upsert({ id, name: name.trim(), started_on: date,
             principal_paise: amount, deposit_account_id: account }, { ignoreDuplicates: true });
         }
@@ -381,7 +387,7 @@ function LoanForm({ accounts, loan, item, onSaved, onClose }) {
       if (result.error) throw result.error;
       onSaved();
     } catch (issue) {
-      setError(issue.message || 'Could not save.');
+      setError(userMessage(issue, 'loan'));
     } finally {
       saving.current = false;
       setBusy(false);
@@ -411,7 +417,7 @@ function CardReminderForm({ bill, userId, onClose }) {
   useEffect(() => {
     let active = true;
     selectedDays(userId, bill.id).then(values => { if (active) setDays(values); })
-      .catch(issue => { if (active) setError(issue.message); });
+      .catch(issue => { if (active) setError(userMessage(issue, 'reminders')); });
     return () => { active = false; };
   }, [userId, bill.id]);
   async function save() {
@@ -420,7 +426,7 @@ function CardReminderForm({ bill, userId, onClose }) {
       await saveDays(userId, bill, days);
       onClose();
     } catch (issue) {
-      setError(issue.message || 'Could not schedule reminders.');
+      setError(userMessage(issue, 'reminders'));
     } finally {
       setBusy(false);
     }
@@ -461,12 +467,12 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
     try {
       const signed = action === 'Account' && amount.trim().startsWith('-');
       const units = parseMoney(signed ? amount.trim().slice(1) : amount) * (signed ? -1 : 1);
-      if (!Number.isSafeInteger(units) || (action !== 'Account' && units <= 0)) throw Error('Enter a valid amount in rupees.');
-      if ((action === 'Account' || action === 'Purchase') && !name.trim()) throw Error('Enter a name or description.');
+      if (!Number.isSafeInteger(units) || (action !== 'Account' && units <= 0)) throw new UserError('Enter a valid amount in rupees.');
+      if ((action === 'Account' || action === 'Purchase') && !name.trim()) throw new UserError('Enter a name or description.');
       if (action !== 'Account') {
         for (const value of action === 'Statement' ? [date, due] : [date]) {
           const parsed = new Date(value + 'T00:00:00Z');
-          if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) throw Error('Enter a date as YYYY-MM-DD.');
+          if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) throw new UserError('Enter a date as YYYY-MM-DD.');
         }
       }
       let result;
@@ -481,7 +487,7 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
           id, card_id: destination, issued_on: date, due_on: due, billed_paise: units,
         }, { ignoreDuplicates: true });
       } else {
-        if (!source || !destination || source === destination) throw Error('Choose two different accounts.');
+        if (!source || !destination || source === destination) throw new UserError('Choose two different accounts.');
         result = await supabase.rpc('record_money_transfer', {
           p_id: id, p_from: source, p_to: destination, p_amount: units, p_date: date, p_statement: bill?.id ?? null,
         });
@@ -494,7 +500,7 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
       }
       onSaved();
     } catch (issue) {
-      setError(issue.message || 'Could not save. Try again.');
+      setError(userMessage(issue, 'save'));
     } finally {
       writing.current = false;
       setBusy(false);
@@ -540,7 +546,7 @@ function DatabaseStatus() {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setStatus('Checking database…');
+    setStatus('Checking connection…');
     const timeout = setTimeout(() => controller.abort(), 10000);
     const result = await getSupabaseStatus(controller.signal);
     clearTimeout(timeout);
@@ -550,8 +556,8 @@ function DatabaseStatus() {
   return <View style={styles.card}>
     <View style={styles.row}>
       <View style={styles.flex}>
-        <Text style={styles.label}>Supabase</Text>
-        <Text accessibilityLiveRegion="polite" style={styles.small}>{status ?? 'Check your database connection.'}</Text>
+        <Text style={styles.label}>Cloud sync</Text>
+        <Text accessibilityLiveRegion="polite" style={styles.small}>{status ?? 'Check whether Split Dog can connect.'}</Text>
       </View>
       <Button title="Check connection" secondary onPress={check} />
     </View>
@@ -577,6 +583,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   const [groups, setGroups] = useState(null);
   const [active, setActive] = useState(null);
   const [tab, setCurrentTab] = useState(null);
+  const [settingsError, setSettingsError] = useState('');
   const [settings, setSettings] = useState({});
   const visible = visibleTabs(settings.hidden);
   useEffect(() => {
@@ -600,7 +607,8 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     const allowed = visibleTabs(next.hidden);
     if (!allowed.includes(tab)) selectTab(allowed[0]);
     setSettings(next);
-    AsyncStorage.setItem(settingsKey, JSON.stringify(next)).catch(() => {});
+    setSettingsError('');
+    AsyncStorage.setItem(settingsKey, JSON.stringify(next)).catch(issue => setSettingsError(userMessage(issue, 'settings')));
   }
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
@@ -672,12 +680,15 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   const balances = group ? balancesFor(group) : {};
   const payments = suggestPayments(balances);
   const member = id => group.members.find(person => person.id === id).name;
-  function saveEntry(entry) {
+  async function saveEntry(entry) {
     if (writing.current) return;
     writing.current = true;
-    writeGuestEntry((dialog.group ?? group).id, entry, dialog.entry).then(next => {
-      setGroups(next); setDialog(null); setError('');
-    }).catch(issue => setError(issue.message)).finally(() => { writing.current = false; });
+    try {
+      const next = await writeGuestEntry((dialog.group ?? group).id, entry, dialog.entry);
+      setGroups(next);
+      closeDialog();
+      setError('');
+    } finally { writing.current = false; }
   }
   return <SafeAreaView style={styles.safe}>
     <View style={styles.appBar}>
@@ -750,6 +761,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       </View>
     </View>}
     {dialog?.type === 'settings' && <Dialog title="Settings" onClose={closeDialog}>
+      {!!settingsError && <Text accessibilityRole="alert" style={styles.error}>{settingsError}</Text>}
       <Text style={styles.section}>Analytics chart</Text>
       <Chips choices={['Bar', 'Pie'].map(id => ({ id, label: id + ' chart' }))}
         selected={[settings.chart ?? 'Bar']} onSelect={chart => updateSettings({ chart })} />
@@ -838,9 +850,9 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     {dialog?.type === 'guestProfile' && <Dialog title="Device payment profile" onClose={()=>setDialog(null)}>
       <Field label="Your UPI ID (optional)" value={upiDraft} onChangeText={setUpiDraft} />
       <Text style={styles.small}>Stored on this device for copying when someone owes you on a quick split.</Text>
-      {!!profileError && <Text style={styles.error}>{profileError}</Text>}
-      <Button title="Save profile" onPress={async()=>{try{const v=upiDraft.trim();if(v&&!/^[^@\s]+@[^@\s]+$/.test(v))throw Error('Enter a UPI ID such as name@bank.');
-        await AsyncStorage.setItem('split-dog-device-upi',v);setGuestUpi(v);setDialog(null);}catch(e){setProfileError(e.message);}}}/>
+      {!!profileError && <Text accessibilityRole="alert" style={styles.error}>{profileError}</Text>}
+      <Button title="Save profile" onPress={async()=>{try{const v=upiDraft.trim();if(v&&!/^[^@\s]+@[^@\s]+$/.test(v))throw new UserError('Enter a UPI ID such as name@bank.');
+        await AsyncStorage.setItem('split-dog-device-upi',v);setGuestUpi(v);setDialog(null);}catch(e){setProfileError(userMessage(e, 'profile'));}}}/>
     </Dialog>}
     {dialog?.type === 'group' && <GroupForm onClose={() => setDialog(null)} onSave={async item => {
       if(!session){await addLocal(item, true);return;}
@@ -856,6 +868,23 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       }} />}
     {dialog?.type === 'payment' && <PaymentForm upi={guestUpi} group={group} payment={dialog.payment} onClose={() => setDialog(null)} onSave={saveEntry} />}
   </SafeAreaView>;
+}
+
+class ScreenRecovery extends React.Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() { return { failed: true }; }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <SafeAreaView style={styles.safe}>
+      <View style={styles.content}>
+        <Text accessibilityRole="alert" style={styles.section}>This screen couldn’t open.</Text>
+        <Text style={styles.body}>Reopen Split Dog and check your latest activity before entering anything again.</Text>
+        <Button title="Reopen Split Dog" onPress={() => this.setState({ failed: false })} />
+      </View>
+    </SafeAreaView>;
+  }
 }
 
 export default function App() {
@@ -902,11 +931,13 @@ export default function App() {
   }, []);
   const [callbackError, setCallbackError] = useState('');
   useEffect(() => {
-    resumeGoogleSignIn().catch(issue => setCallbackError(issue.message || 'Google sign-in failed. Try again.'));
+    resumeGoogleSignIn().catch(issue => setCallbackError(userMessage(issue, 'signIn')));
   }, []);
   return <SafeAreaProvider>
     {!!callbackError && !session && <Text accessibilityRole="alert" style={styles.error}>{callbackError}</Text>}
-    {session === undefined ? <ActivityIndicator /> : <Ledger key={session?.user.id ?? 'device'} session={session}
-      incomingInvite={invitation} clearInvite={()=>setInvitation(null)} />}
+    <ScreenRecovery>
+      {session === undefined ? <ActivityIndicator /> : <Ledger key={session?.user.id ?? 'device'} session={session}
+        incomingInvite={invitation} clearInvite={()=>setInvitation(null)} />}
+    </ScreenRecovery>
   </SafeAreaProvider>;
 }

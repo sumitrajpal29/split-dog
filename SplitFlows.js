@@ -1,3 +1,4 @@
+import { UserError, userMessage } from './errors.js';
 import { deviceHistory } from './history';
 import { undoGuestHistory } from './guestStore';
 import { ExpenseDays } from './ExpenseDays';
@@ -23,13 +24,13 @@ export function useSave() {
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function run(operation) {
+  async function run(operation, action = 'save') {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
     setError('');
     try { await operation(); }
-    catch (issue) { setError(issue.message || 'Could not save. Try again.'); }
+    catch (issue) { setError(userMessage(issue, action)); }
     finally { lock.current = false; setBusy(false); }
   }
   return { busy, error, run };
@@ -41,6 +42,35 @@ function TagFields({ tags, onChange }) {
 }
 function cleaned(tags) {
   return Object.fromEntries(Object.entries(tags).map(([k,v]) => [k,v.trim().toLowerCase().replace(/\s+/g,'_') || null]));
+}
+
+// Optional lists can fail independently. Keep one-off splits and untracked purchases usable.
+function useChoices(userId, kind) {
+  const [items, setItems] = useState([]);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    async function load() {
+      try {
+        const result = kind === 'groups'
+          ? (await listGroups(supabase)).filter(group => group.kind === 'named')
+          : await request(supabase.from('money_accounts').select('id,name').eq('owner_id', userId));
+        if (active) { setItems(result); setError(''); }
+      } catch (issue) {
+        if (active) setError(userMessage(issue, kind));
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [userId, kind, attempt]);
+  const retry = error && userId ? <View style={styles.field}>
+    <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+    <Button secondary title={kind === 'groups' ? 'Reload groups' : 'Reload accounts'}
+      onPress={() => { setError(''); setAttempt(n => n + 1); }} />
+  </View> : null;
+  return [items, retry];
 }
 
 export function QuickAdd({ userId, group, original, onConvert, onPersonalChange, initialMode = 'Personal', deviceGroups = [], onLocal, onSaved, onClose }) {
@@ -55,9 +85,8 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
   const [values,setValues] = useState(()=>Object.fromEntries((original?.expense_shares??[]).map(s=>[s.member_id,
     ((original.split_method==='percent'?s.percentage_basis_points:s.amount_paise)/100).toFixed(2)])));
   const [included,setIncluded]=useState(original?.expense_shares?.map(s=>s.member_id)??null);
-  const [savedGroups,setSavedGroups]=useState([]);
+  const [savedGroups, groupWarning] = useChoices(group ? null : userId, 'groups');
   const [chosen,setChosen]=useState(null);
-  useEffect(()=>{let alive=true;if(!group&&userId)listGroups(supabase).then(gs=>{if(alive)setSavedGroups(gs.filter(g=>g.kind==='named'));}).catch(()=>{});return()=>{alive=false;};},[userId,group?.id]);
   const groupChoices = userId ? savedGroups : deviceGroups.filter(item => item.kind !== 'one_off');
   const named = groupChoices.find(item => item.id === chosen);
   const selectedGroup = group ?? (named?.group_members
@@ -74,8 +103,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
   const savedTags = useRef(JSON.stringify(cleaned(tags)));
   const [detail,setDetail] = useState(false);
   const [account,setAccount]=useState(original?.account_id ?? original?.accountId ?? null);
-  const [accounts,setAccounts]=useState([]);
-  useEffect(()=>{let active=true;if(userId)supabase.from('money_accounts').select('id,name').eq('owner_id',userId).then(({data})=>{if(active)setAccounts(data??[]);});return()=>{active=false;};},[userId]);
+  const [accounts, accountWarning] = useChoices(userId, 'accounts');
   const [entryId] = useState(moneyId);
   const [groupId] = useState(moneyId);
   const ids = useRef(new Map());
@@ -102,11 +130,13 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
     return true;
   }
   async function save() {
-    if (!description.trim() || !Number.isSafeInteger(total) || total<=0 || total>1000000000) throw Error('Enter a description and an amount up to ₹1,00,00,000.');
+    if (!description.trim()) throw new UserError('Add a description so you can recognise this expense.');
+    if (!Number.isSafeInteger(total) || total <= 0) throw new UserError('Enter an amount greater than zero with up to two decimal places.');
+    if (total > 1000000000) throw new UserError('The maximum expense is ₹1,00,00,000. Check the amount.');
     const parsed=new Date(date+'T00:00:00Z');
-    if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0,10)!==date) throw Error('Enter a valid date as YYYY-MM-DD.');
+    if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0,10)!==date) throw new UserError('Enter a valid date as YYYY-MM-DD.');
     const details=cleaned(tags);
-    if (Object.values(details).some(v=>v && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(v))) throw Error('Use letters, digits, spaces or hyphens for private details.');
+    if (Object.values(details).some(v=>v && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(v))) throw new UserError('Use letters, digits, spaces or hyphens for private details.');
     if (mode==='Personal') {
       const entry = {id:entryId,description:description.trim(),amount:total,spentOn:date,accountId:account};
       if (original) {
@@ -126,12 +156,16 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
         onClose();
         return;
       }
-      if (members.length<2 || (!selectedGroup && new Set(members.map(m=>m.name.toLowerCase())).size!==members.length)) throw Error('Add at least one other person and use distinct names.');
+      if (chosen && !selectedGroup) throw new UserError('Group unavailable. Choose a group again.');
+      if (members.length < 2) throw new UserError('Add at least one other person to split this expense.');
+      if (!selectedGroup && new Set(members.map(m => m.name.toLowerCase())).size !== members.length)
+        throw new UserError('Use a different name for each person. You’re already included.');
+      if (members.some(m => m.name.length > 100)) throw new UserError('Keep each name within 100 characters.');
+      if (!participants.length) throw new UserError('Select at least one person under Split between.');
       const entry={id:converting ? entryId : original?.id??entryId,updatedAt:original?.updated_at,kind:'expense',createdAt:Date.now(),description:description.trim(),spentOn:date,amount:total,
         payer:paidBy,mode:method,values,shares:splitAmount(total,method,participants.map(m=>m.id),values)};
       const ledger={id:groupId,name:entry.description,kind:'one_off',self,members,entries:[entry]};
       if (converting) {
-        if (chosen && !selectedGroup) throw Error('Group unavailable. Choose a group again.');
         if (!confirming) { setConfirming(true); return; }
         if (userId) {
           await convertPurchase(supabase, original, entry, selectedGroup?.id ?? null, members, self, details, account);
@@ -147,7 +181,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
         const notesChanged = await saveNotes(details);
         try { await saveGroupExpense(supabase, group.id, entry); }
         catch (issue) {
-          if (notesChanged) throw Error('Private details saved. Split changes failed. ' + issue.message);
+          if (notesChanged) throw new UserError('Your private details were saved. We couldn’t confirm the bill changes. Check group activity before editing again.');
           throw issue;
         }
         onClose();
@@ -169,7 +203,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
     </View>
     <Text style={styles.body}>This replaces your personal purchase. Group members can see the bill and shares. Your category and notes stay private.</Text>
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    <Button title={busy ? 'Saving…' : 'Confirm split'} disabled={busy} onPress={() => run(save)} />
+    <Button title={busy ? 'Saving…' : 'Confirm split'} disabled={busy} onPress={() => run(save, 'convert')} />
     <Button secondary title="Back to edit" disabled={busy} onPress={() => setConfirming(false)} />
   </Dialog>;
   return <Dialog title={original ? "Edit expense" : group?.name ?? (mode === 'Split' ? 'Add split' : 'Add expense')} onClose={()=>{if(!busy)onClose();}}>
@@ -180,6 +214,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
       {mode === 'Split' && userId && <Text style={styles.small}>Only you can see your category and private details.</Text>}
       <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />
       {mode==='Split' && <>
+        {groupWarning}
         {!group && !!groupChoices.length && <Chips choices={[{id:null,label:'With people'},...groupChoices.map(g=>({id:g.id,label:g.name}))]} selected={[chosen]} onSelect={id=>{setChosen(id);setIncluded(null);setPayer(null);}} />}
         {!selectedGroup && <Field label="Split with" placeholder="Ravi, Ananya" maxLength={500} value={names} onChangeText={setNames} />}
         <Text style={styles.label}>Paid by</Text>
@@ -192,6 +227,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
       </>}
       {(mode==='Personal' || userId || converting) && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
         {detail && <><TagFields tags={tags} onChange={setTags} />
+          {(mode === 'Personal' || ((!original || converting) && paidBy === self)) && accountWarning}
           {(mode==='Personal'||((!original || converting) && paidBy===self))&&accounts.length>0&&<><Text style={styles.label}>Payment account</Text>
           <Chips choices={[{id:null,label:'Untracked'},...accounts.map(a=>({id:a.id,label:a.name}))]} selected={[account]} onSelect={setAccount}/></>}</>}</>}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
@@ -258,7 +294,7 @@ export function CloudLedgers({ userId, revision, onAdd }) {
         setGroups(rows.map(row => ({ ...row, balance: balances.get(row.id) })));
         setError('');
       } catch (issue) {
-        if (current && ticket === version) setError(issue.message || 'Could not load splits.');
+        if (current && ticket === version) setError(userMessage(issue, 'groups'));
       }
     }
     void refresh();
@@ -307,7 +343,7 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
         const [expenses,payments,balances,members]=await Promise.all([history(listGroupExpenses),history(listRepayments),readGroupBalances(supabase,group.id),
           request(supabase.from('group_members').select('id,user_id,display_name').eq('group_id',group.id))]);
         if(alive && ticket===version){setGroup(g=>({...g,members:members.map(m=>({...m,name:m.display_name}))}));setData({expenses,payments,balances});setLoadError('');}
-      }catch(e){if(alive && ticket===version)setLoadError(e.message);}
+      }catch(e){if(alive && ticket===version)setLoadError(userMessage(e, 'activity'));}
     }
     void refresh();const stop=watchLedger(supabase,{groupId:group.id},refresh);
     return ()=>{alive=false;stop();};
@@ -327,9 +363,9 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
     <Button icon="plus" title="Add expense" onPress={()=>setAdd(true)} />
     {group.creator===userId && group.members.some(m=>!m.user_id) && <Button secondary title="Invite a participant" onPress={()=>setShowInvites(!showInvites)} />}
     {showInvites && <><Text style={styles.small}>Choose who will receive this single-use code. Send it privately. It expires in 24 hours.</Text>
-      {group.members.filter(m=>!m.user_id).map(m=><Button key={m.id} secondary title={'Invite '+m.name} onPress={async()=>{try{setInvite(await request(supabase.rpc('invite_split_member',{p_group:group.id,p_member:m.id})));}catch(e){setLoadError(e.message);}}} />)}
+      {group.members.filter(m=>!m.user_id).map(m=><Button key={m.id} secondary title={'Invite '+m.name} onPress={async()=>{try{setInvite(await request(supabase.rpc('invite_split_member',{p_group:group.id,p_member:m.id})));}catch(e){setLoadError(userMessage(e, 'invite'));}}} />)}
       {!!invite && <><Text selectable>{invite}</Text><Button secondary title="Copy invitation code" onPress={()=>Clipboard.setString(invite)} /><Button secondary title="Copy invitation link" onPress={()=>Clipboard.setString(invitationLink(invite))} /></>}</>}
-    {!!loadError && <><Text style={styles.error}>{loadError}</Text><Button title="Retry" onPress={refresh} /></>}
+    {!!loadError && <><Text accessibilityRole="alert" style={styles.error}>{loadError}</Text><Button title="Retry" onPress={refresh} /></>}
     {!data && !loadError && <ActivityIndicator />}
     {data && <>
       {data.balances.map(b=><Text key={b.member_id} style={styles.body}>{member(b.member_id)} · {b.balance_paise<0?'owes':'gets'} {money(Math.abs(b.balance_paise))}</Text>)}
@@ -362,9 +398,9 @@ export function SpendingActions({ row, userId, onClose, onEdit, onOpenGroup, onD
         const edit = row.shared && userId ? await splitForEdit(supabase, row.group, row.original)
           : { group: row.group, entry: row.original };
         onEdit(edit);
-      })} />
+      }, 'open')} />
     </DeleteExpense>
-    {!!error && <Text style={styles.error}>{error}</Text>}
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
   </Dialog>;
 }
 
@@ -373,27 +409,26 @@ function Settlement({ userId,group,payment,onClose }) {
   const [amount,setAmount]=useState((payment.amount/100).toFixed(2));
   const [details,setDetails]=useState(null);
   const [bank,setBank]=useState(null);
-  const [accounts,setAccounts]=useState([]);
   const mine=group.members.find(m=>m.user_id===userId)?.id;
-  useEffect(()=>{let live=true;supabase.from('money_accounts').select('id,name').eq('owner_id',userId)
-    .then(({data})=>{if(live)setAccounts(data??[]);});return()=>{live=false;};},[userId]);
+  const [accounts, accountWarning] = useChoices([payment.from, payment.to].includes(mine) ? userId : null, 'accounts');
   const [message,setMessage]=useState('');
   const { run,error,busy }=useSave();
   useEffect(()=>{let alive=true;request(supabase.rpc('recipient_payment_details',{p_group_id:group.id,p_member_id:payment.to}))
-    .then(rows=>{if(alive)setDetails(rows[0]);}).catch(e=>{if(alive)setMessage(e.message);});return()=>{alive=false;};},[group.id,payment.to]);
+    .then(rows=>{if(alive)setDetails(rows[0]);}).catch(e=>{if(alive)setMessage(userMessage(e, 'paymentDetails'));});return()=>{alive=false;};},[group.id,payment.to]);
   return <Dialog title="Settle up" onClose={onClose}>
     <Text style={styles.body}>{group.members.find(m=>m.id===payment.from)?.name} pays {group.members.find(m=>m.id===payment.to)?.name}</Text>
     <Field label="Amount paid (₹)" numeric value={amount} onChangeText={setAmount} />
+    {accountWarning}
     {[payment.from,payment.to].includes(mine)&&accounts.length>0&&<><Text style={styles.label}>{mine===payment.from?'Paid from':'Received into'}</Text><Chips
       choices={[{id:null,label:'Untracked'},...accounts.map(a=>({id:a.id,label:a.name}))]} selected={[bank]} onSelect={setBank}/></>}
     {details && <><Text selectable style={styles.body}>{details.upi_id}</Text>
       <IconButton icon="content-copy" label="Copy UPI ID" onPress={()=>{Clipboard.setString(details.upi_id);setMessage('UPI ID copied');}} /></>}
     {!!message && <Text style={styles.small}>{message}</Text>}
-    {!!error && <Text style={styles.error}>{error}</Text>}
-    <Button title="Record completed payment" disabled={busy} onPress={()=>run(async()=>{
-      const units=parseMoney(amount);if(!Number.isSafeInteger(units)||units<=0||units>payment.amount)throw Error('Enter an amount within the outstanding balance.');
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    <Button disabled={busy} title="Record completed payment" onPress={()=>run(async()=>{
+      const units=parseMoney(amount);if(!Number.isSafeInteger(units)||units<=0||units>payment.amount)throw new UserError('Enter an amount within the outstanding balance.');
       await request(supabase.rpc('record_split_payment',{p_group:group.id,p_id:id,p_from:payment.from,p_to:payment.to,p_amount:units,p_account:bank}));onClose();
-    })} />
+    }, 'payment')} />
   </Dialog>;
 }
 
@@ -408,15 +443,26 @@ export function PendingSync({userId,onSynced}) {
       running=true;
       try {
         const keys=await pendingExpenses(userId);
-        if(active)setCount(keys.length);
+        if (active) { setCount(keys.length); if (!keys.length) setMessage(''); }
         if(keys.length){await flushExpenses(userId);if(active){setCount((await pendingExpenses(userId)).length);setMessage('');onSynced?.();}}
-      }catch(e){if(active)setMessage(e.message??'Waiting for a connection.');}
+      } catch (issue) {
+        const remaining = await pendingExpenses(userId).catch(() => null);
+        if (active) {
+          setCount(remaining?.length ?? 0);
+          setMessage(remaining === null ? 'Couldn’t check pending expenses on this device. Retry sync.'
+            : remaining.length ? userMessage(issue, 'sync') : '');
+        }
+      }
       finally{running=false;}
     }
     void check();const timer=setInterval(check,15000);
     return()=>{active=false;clearInterval(timer);};
   },[userId,revision,onSynced]);
-  return count>0 ? <View style={styles.card}><Text style={styles.label}>{count} pending expense{count===1?'':'s'}</Text>
+  return count || message ? <View style={styles.card}>
+    {count > 0 && <>
+      <Text style={styles.label}>{count} pending expense{count === 1 ? '' : 's'}</Text>
+      <Text style={styles.small}>Saved on this device. Sync will retry automatically. No need to enter these expenses again.</Text>
+    </>}
     {!!message&&<Text style={styles.small}>{message}</Text>}<Button title="Retry sync" secondary onPress={()=>setRevision(n=>n+1)}/></View> : null;
 }
 
@@ -431,9 +477,9 @@ export function DeleteExpense({ entry, shared, onDelete, operation, children }) 
   return <View style={styles.card}>
     <Text style={styles.label}>Delete {entry.description} · {money(entry.amount_paise ?? entry.amount)}?</Text>
     <Text style={styles.body}>{shared ? 'Balances will update for everyone. Repayments and history will remain.' : 'This cannot be undone.'}</Text>
-    {!operation && !!error && <Text style={styles.error}>{error}</Text>}
+    {!operation && !!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button secondary disabled={busy} title="Cancel" onPress={() => setConfirm(false)} />
-    <Button disabled={busy} title={busy ? 'Deleting…' : 'Confirm delete'} onPress={() => run(onDelete)} />
+    <Button disabled={busy} title={busy ? 'Deleting…' : 'Confirm delete'} onPress={() => run(onDelete, 'remove')} />
   </View>;
 }
 
@@ -468,13 +514,13 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
     setPages(reset ? page : [...pages, ...page]);
     setMore(page.length === 30);
   }
-  useEffect(() => { if (userId) void run(() => load(true)); }, []);
+  useEffect(() => { if (userId) void run(() => load(true), 'history'); }, []);
 
   async function open(event) {
     const group = groups.find(g => g.id === event.group_id);
     if (!event.expense_id) {
       if (event.action === 'deleted') return setConfirm(event);
-      throw Error('This older record cannot be matched to a unique expense.');
+      throw new UserError('This older record cannot be matched to a unique expense.');
     }
     const entry = userId ? await request(supabase.from('expenses')
       .select('id,description,amount_paise,spent_on,updated_at,payer_id,groups(name,created_by),shared_expense_notes(category)')
@@ -485,9 +531,9 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
       const last = userId ? await request(supabase.from('split_history').select('*,groups(name)')
         .eq('group_id', event.group_id).eq('expense_id', event.expense_id).order('id',{ascending:false}).limit(1).maybeSingle())
         : rows.find(h => h.group_id === event.group_id && h.expense_id === event.expense_id);
-      if (last?.action === 'restored') throw Error('This purchase has returned to its owner’s Personal tab.');
+      if (last?.action === 'restored') throw new UserError('This purchase has returned to its owner’s Personal tab.');
       if (last?.action === 'deleted') return setConfirm(last);
-      throw Error('This expense is no longer available.');
+      throw new UserError('This expense is no longer available.');
     }
     const target = userId ? { id: event.group_id, name: entry.groups.name, creator: entry.groups.created_by, members: [] } : group;
     const [row] = groupActivity(target, [entry], id => target.members.find(m => m.id === id)?.name);
@@ -503,7 +549,10 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
     }
     setConfirm(null);
     setNotice('Change undone. Balances updated.');
-    if (userId) await load(true);
+    if (userId) {
+      try { await load(true); }
+      catch { setPages([]); setMore(true); setNotice('Change undone. Refresh history to see the updated list.'); }
+    }
   }
   const dismiss = () => { if (!busy) { setConfirm(null); setNotice(''); } };
   if (confirm) return <Dialog title="Undo change" onClose={dismiss}>
@@ -511,8 +560,8 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
     <Text style={styles.body}>{undoMessage(confirm)}</Text>
     <Text style={styles.small}>This updates group balances and records a new history entry. Repayments stay unchanged.</Text>
     {userId && ['added','deleted'].includes(confirm.action) && <Text style={styles.small}>Deleted private notes and payment account links cannot be recovered.</Text>}
-    {!!error && <Text style={styles.error}>{error}</Text>}
-    <Button title="Confirm undo" disabled={busy} onPress={() => run(() => undo(confirm))} />
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    <Button title="Confirm undo" disabled={busy} onPress={() => run(() => undo(confirm), 'undo')} />
     <Button title="Cancel" secondary disabled={busy} onPress={dismiss} />
   </Dialog>;
   const seen = new Set();
@@ -524,7 +573,7 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
       const superseded = !!event.expense_id && seen.has(key);
       seen.add(key);
       return <View key={event.id ?? event.group_id + ':' + event.position} style={styles.card}>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => run(() => open(event))}>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => run(() => open(event), 'open')}>
           <View style={{ minHeight: 48, paddingRight: 58 }}>
             <Text style={styles.label}>{event.actor} {event.action} an expense · {event.groups?.name}</Text>
             <Text style={styles.small}>{new Date(event.happened_at).toLocaleString()}</Text>
@@ -541,6 +590,6 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
     })}
     {!more && !rows.length && <Text style={styles.body}>New split expenses, edits and deletions will appear here.</Text>}
     {busy && <ActivityIndicator />}
-    {more && !busy && <Button secondary title={error ? 'Retry' : 'Older changes'} onPress={() => run(() => load())} />}
+    {more && !busy && <Button secondary title={error ? 'Retry' : 'Older changes'} onPress={() => run(() => load(), 'history')} />}
   </Dialog>;
 }

@@ -1,3 +1,4 @@
+import { UserError } from './errors.js';
 function snapshot(group, entry) {
   if (!entry) return null;
   const name = id => group.members.find(m => m.id === id)?.name;
@@ -39,7 +40,7 @@ export function deviceHistory(group) {
 function legacyEntry(group, item, id, timestamp) {
   function member(name) {
     const matches = group.members.filter(m => m.name === name);
-    if (matches.length !== 1) throw Error('Cannot identify the original participants.');
+    if (matches.length !== 1) throw new UserError('Cannot identify the original participants.');
     return matches[0].id;
   }
   const shares = item.shares.map(s => ({ member: member(s.name), amount: s.amount }));
@@ -54,10 +55,10 @@ export function reverseGuestChange(group, event, newId) {
   const current = history[index];
   const id = current?.expense_id ?? (current?.action === 'deleted' ? newId : null);
   if (!id || !same(current.source, event.source) || history.slice(0, index).some(h => h.expense_id === id))
-    throw Error('Cannot safely undo this change. Check the latest history entry.');
+    throw new UserError('Cannot safely undo this change. Check the latest history entry.');
   const live = group.entries.find(e => e.id === id) ?? null;
   if (current.after ? !same(live, current.after) : !same(snapshot(group, live), current.current_entry))
-    throw Error('Expense changed. Reload history.');
+    throw new UserError('Expense changed. Reload history.');
   const prior = current.before ?? (current.previous
     ? legacyEntry(group, current.previous, id, live?.createdAt ?? current.happened_at) : null);
   const entries = group.entries.filter(e => e.id !== id);
@@ -68,11 +69,11 @@ export function reverseGuestChange(group, event, newId) {
 
 export function convertGuestPurchase(items, original, target, entry, oneOff) {
   const purchase = items.find(item => item.kind === 'personal' && item.id === original.id && !item.claimedBy);
-  if (!purchase || !same(purchase, original)) throw Error('Purchase changed. Reopen it before converting.');
+  if (!purchase || !same(purchase, original)) throw new UserError('Purchase changed. Reopen it before converting.');
   const group = target ? items.find(item => item.id === target.id && item.members && !item.claimedBy)
     : { ...oneOff, entries: [] };
   if (!group || (target && !same(group.members, target.members)) || group.entries.some(e => e.id === entry.id))
-    throw Error('Group changed. Reopen the purchase and try again.');
+    throw new UserError('Group changed. Reopen the purchase and try again.');
   const history = logChange(group, null, entry);
   history[0] = { ...history[0], action: 'converted', purchase };
   const updated = { ...group, entries: [entry, ...group.entries], history };
@@ -81,13 +82,13 @@ export function convertGuestPurchase(items, original, target, entry, oneOff) {
 
 export function undoDeviceHistory(items, event, newId) {
   const group = items.find(item => item.id === event.group_id && !item.claimedBy);
-  if (!group) throw Error('Group unavailable. Refresh and try again.');
-  if (event.action === 'restored') throw Error('Already restored to Personal.');
+  if (!group) throw new UserError('Group unavailable. Refresh and try again.');
+  if (event.action === 'restored') throw new UserError('Already restored to Personal.');
   const updated = reverseGuestChange(group, event, newId);
   const result = items.map(item => item === group ? updated : item);
   if (event.action === 'converted') {
     const purchase = event.source.purchase;
-    if (!purchase || items.some(item => item.id === purchase.id)) throw Error('Original purchase unavailable or already restored.');
+    if (!purchase || items.some(item => item.id === purchase.id)) throw new UserError('Original purchase unavailable or already restored.');
     updated.history[0].action = 'restored';
     result.push(purchase);
   }

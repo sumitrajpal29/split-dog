@@ -1,3 +1,4 @@
+import { UserError, userMessage } from './errors.js';
 import React, { useState } from 'react';
 import { Text, View } from 'react-native';
 import { clientForAccount } from './supabaseClient';
@@ -18,13 +19,14 @@ export function JoinGroup({ user, initialCode, onSaved, onClose }) {
   async function join() {
     if (busy) return;
     setBusy(true);
+    setError('');
     try {
       const code = inviteCode(value);
-      if (!code) throw Error('Enter the invitation link or code from the group creator.');
+      if (!code) throw new UserError('Enter the invitation link or code from the group creator.');
       if (user) await acceptInvite(await clientForAccount(user.id), code);
       else await addGuestItem({ id: code, kind: 'invitation', name: 'Group invitation' });
       await onSaved();
-    } catch (issue) { setError(issue.message); }
+    } catch (issue) { setError(userMessage(issue, 'join')); }
     finally { setBusy(false); }
   }
   return <Dialog title="Join group" onClose={() => { if (!busy) onClose(); }}>
@@ -32,7 +34,7 @@ export function JoinGroup({ user, initialCode, onSaved, onClose }) {
       maxLength={2048} autoCapitalize="none" autoCorrect={false} />
     <Text style={styles.body}>{user ? 'Accept as ' + user.email + ' to link this participant and their existing splits.' :
       'Save this invitation on this device. Sign in and accept it to access the group.'}</Text>
-    {!!error && <Text style={styles.error}>{error}</Text>}
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button title={user ? 'Accept invitation' : 'Save invitation'} onPress={join} disabled={busy} />
   </Dialog>;
 }
@@ -45,6 +47,7 @@ function ImportItem({ item, user, onSaved }) {
   async function save() {
     if (busy) return;
     setBusy(true);
+    setError('');
     try {
       const client = await clientForAccount(user.id);
       const remaining = await importGuestItem(item.id, user.id, self, async record => {
@@ -54,7 +57,7 @@ function ImportItem({ item, user, onSaved }) {
         if (issue) throw issue;
       });
       onSaved(remaining);
-    } catch (issue) { setError(issue.message); }
+    } catch (issue) { setError(userMessage(issue, 'import')); }
     finally { setBusy(false); }
   }
   return <View style={styles.card}>
@@ -63,7 +66,7 @@ function ImportItem({ item, user, onSaved }) {
       <Chips choices={item.members.map(m => ({ id: m.id, label: m.name }))} selected={[self]}
         onSelect={id => { if (!busy && !item.self) setSelf(id); }} /></>}
     {item.kind === 'personal' && <Text style={styles.small}>{money(item.amount)} · {item.spentOn}</Text>}
-    {!!error && <Text style={styles.error}>{error}</Text>}
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button secondary title={item.kind === 'invitation' ? 'Accept invitation' : 'Import to my account'}
       disabled={busy || (group && !self)} onPress={save} />
   </View>;

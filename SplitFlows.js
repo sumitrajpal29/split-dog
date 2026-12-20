@@ -1,3 +1,4 @@
+import { CategoryField, rememberCategory } from './CategoryField';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Clipboard, Pressable, Text, View } from 'react-native';
 import { enqueueExpense, flushExpenses, pendingExpenses } from './expenseQueue';
@@ -30,7 +31,7 @@ function useSave() {
 }
 
 function TagFields({ tags, onChange }) {
-  return Object.entries({ category: 'Category', paymentMedium: 'Payment medium', mood: 'Mood after purchase' }).map(([key,label]) =>
+  return Object.entries({ paymentMedium: 'Payment medium', mood: 'Mood after purchase' }).map(([key,label]) =>
     <Field key={key} label={label} maxLength={40} value={tags[key] ?? ''} onChangeText={v => onChange({ ...tags, [key]: v })} />);
 }
 function cleaned(tags) {
@@ -93,21 +94,23 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
         const changes = { ...entry, ...details, id: original.id };
         if (userId) await savePersonalExpense(supabase, userId, { ...changes, updatedAt: original.updated_at });
         else await onPersonalChange(original, changes);
+        void rememberCategory(userId, details.category);
         onClose();
         return;
       }
-      if (!userId) { await onLocal({...entry,...details,kind:'personal'}); return; }
+      if (!userId) { await onLocal({...entry,...details,kind:'personal'}); void rememberCategory(null, details.category); return; }
       await enqueueExpense(userId,{mode,entry,details});
     } else {
       if (members.length<2 || (!selectedGroup && new Set(members.map(m=>m.name.toLowerCase())).size!==members.length)) throw Error('Add at least one other person and use distinct names.');
       const entry={id:original?.id??entryId,updatedAt:original?.updated_at,kind:'expense',createdAt:Date.now(),description:description.trim(),spentOn:date,amount:total,
         payer:paidBy,mode:method,values,shares:splitAmount(total,method,participants.map(m=>m.id),values)};
       const ledger={id:groupId,name:entry.description,kind:'one_off',self,members,entries:[entry]};
-      if (!userId) { await (selectedGroup ? onLocal(entry, selectedGroup.id) : onLocal(ledger)); return; }
+      if (!userId) { entry.category = details.category; await (selectedGroup ? onLocal(entry, selectedGroup.id) : onLocal(ledger)); void rememberCategory(null, details.category); return; }
       if(original){await saveGroupExpense(supabase,group.id,entry);onClose();return;}
       await enqueueExpense(userId,{mode:'Split',entry,details,groupId:selectedGroup?.id??groupId,
         members:selectedGroup?null:members,self,accountId:paidBy===self?account:null});
     }
+    void rememberCategory(userId, details.category);
     onSaved?.(mode);
     onClose();
   }
@@ -116,6 +119,7 @@ export function QuickAdd({ userId, group, original, onPersonalChange, initialMod
     <Field label="Amount (₹)" numeric value={amount} onChangeText={setAmount} />
       <Field label="Description" value={description} onChangeText={setDescription} placeholder="Lunch" />
       <Field label="Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
+      {(!original || mode === 'Personal') && <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />}
       {mode==='Split' && <>
         {!group && !!groupChoices.length && <Chips choices={[{id:null,label:'With people'},...groupChoices.map(g=>({id:g.id,label:g.name}))]} selected={[chosen]} onSelect={id=>{setChosen(id);setIncluded(null);setPayer(null);}} />}
         {!selectedGroup && <Field label="Split with" placeholder="Ravi, Ananya" maxLength={500} value={names} onChangeText={setNames} />}
@@ -295,10 +299,12 @@ function PrivateNote({ userId, groupId, expense, onClose }) {
     } else {
       await request(supabase.from('shared_expense_notes').delete().match(key));
     }
+    void rememberCategory(userId, details.category);
     onClose();
   }
   return <Dialog title="My private details" onClose={() => { if (!busy) onClose(); }}>
     <Text style={styles.label}>{expense.description}</Text>
+    {tags && <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />}
     {tags && <TagFields tags={tags} onChange={setTags} />}
     {!!(loadError || error) && <Text style={styles.error}>{loadError || error}</Text>}
     <Button title="Save details" disabled={!tags || busy} onPress={() => run(save)} />

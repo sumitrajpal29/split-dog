@@ -1,3 +1,4 @@
+import { categoryLabel, deviceCategories } from './categories';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Text, View } from 'react-native';
 import { QuickAdd } from './SplitFlows';
@@ -48,7 +49,7 @@ export function PersonalHistory({ userId, onClose }) {
 
 const recentLimit = 5;
 
-export function PersonalOverview({ userId, items, revision, onAdd, onEdit, onHistory }) {
+export function PersonalOverview({ analytics, onClose, userId, items, revision, onAdd, onEdit, onHistory }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -67,6 +68,7 @@ export function PersonalOverview({ userId, items, revision, onAdd, onEdit, onHis
         if (ticket !== version) return;
         setData({
           amount: Number(recap.spending_paise),
+          categories: recap.categories,
           rows: [
             ...personal.items.slice(0, recentLimit).map(entry => ({
               original: entry, id: entry.id, description: entry.description, amount: Number(entry.amount_paise), day: entry.spent_on,
@@ -89,12 +91,12 @@ export function PersonalOverview({ userId, items, revision, onAdd, onEdit, onHis
   }, [userId, revision, month, retry]);
 
   const deviceRows = userId ? [] : items.flatMap(item => {
-    if (item.kind === 'personal') return [{ original: item, id: item.id, description: item.description, amount: item.amount, day: item.spentOn }];
+    if (item.kind === 'personal') return [{ category: item.category, original: item, id: item.id, description: item.description, amount: item.amount, day: item.spentOn }];
     if (!item.members) return [];
     const self = item.self ?? item.members[0].id;
     return item.entries.filter(entry => entry.kind === 'expense').flatMap(entry => {
       const share = entry.shares.find(value => value.member === self);
-      return share ? [{ id: entry.id, description: entry.description, amount: share.amount,
+      return share ? [{ category: entry.category, id: entry.id, description: entry.description, amount: share.amount,
         day: entry.spentOn ?? deviceDate(entry.createdAt), shared: true }] : [];
     });
   });
@@ -104,6 +106,13 @@ export function PersonalOverview({ userId, items, revision, onAdd, onEdit, onHis
     .sort((a, b) => (b.day ?? '').localeCompare(a.day ?? '')).slice(0, userId ? recentLimit : undefined);
   const monthLabel = new Date(month + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
   return <>
+    {analytics && <Dialog title="Analytics" onClose={onClose}>
+      <Text style={styles.section}>{monthLabel} · Spending by category</Text>
+      {error ? <><Text style={styles.error}>{error}</Text>
+        <Button title="Retry" onPress={() => setRetry(n => n + 1)} /></>
+        : amount == null ? <ActivityIndicator />
+        : <CategoryChart total={amount} categories={userId ? data.categories : deviceCategories(deviceRows, month)} />}
+    </Dialog>}
     <View style={styles.summary}>
       <View style={styles.row}><Text style={styles.label}>Spent this month</Text><Text style={styles.small}>{monthLabel}</Text></View>
       <Text style={styles.summaryAmount}>{amount == null ? '—' : money(amount)}</Text>
@@ -133,4 +142,33 @@ function deviceDate(timestamp) {
   const date = new Date(timestamp);
   if (!Number.isFinite(+date)) return '';
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+}
+
+function CategoryChart({ total, categories }) {
+  const rows = categories.filter(row => Number(row.amount_paise) > 0)
+    .sort((a, b) => b.amount_paise - a.amount_paise);
+  const shared = rows.reduce((sum, row) => sum + Number(row.split_paise), 0);
+  if (!total) return <Text style={styles.body}>No spending this month yet.</Text>;
+  return <>
+    <View style={styles.summary}>
+      <Text style={styles.summaryAmount}>{money(total)}</Text>
+      <Text style={styles.body}>Includes {money(shared)} as your share of splits</Text>
+    </View>
+    {rows.map(row => {
+      const amount = Number(row.amount_paise);
+      const split = Number(row.split_paise);
+      const percent = amount / total * 100;
+      return <View key={row.category ?? ''} style={styles.card}>
+        <View style={styles.row}>
+          <Text style={[styles.label, styles.flex]}>{categoryLabel(row.category)}</Text>
+          <Text style={styles.label}>{money(amount)}</Text>
+        </View>
+        <View style={{ height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#e2ebe7' }}>
+          <View style={{ width: percent + '%', height: 12, borderRadius: 6, backgroundColor: '#137965' }} />
+        </View>
+        <Text style={styles.small}>{percent < 0.1 ? '<0.1' : +percent.toFixed(1)}% of spending
+          {split > 0 ? ' · Your split share ' + money(split) : ''}</Text>
+      </View>;
+    })}
+  </>;
 }

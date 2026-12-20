@@ -24,3 +24,24 @@ test('netted suggestions account for partial repayments', () => {
   assert.deepEqual(balancesFor(group), { a: 35000, b: 0, c: -35000 });
   assert.deepEqual(suggestPayments(balancesFor(group)), [{ from: 'c', to: 'a', amount: 35000 }]);
 });
+
+import { deviceCategories, suggestions } from './categories.js';
+
+test('category chart groups personal spending and own shares once, including missing tags', () => {
+  const day = '2026-06-02';
+  assert.deepEqual(deviceCategories([
+    { day, category: 'Eating Out', amount: 175 },
+    { day, category: 'eating_out', amount: 51, shared: true },
+    { day, amount: 30 },
+    { day: '2026-05-31', amount: 40 },
+  ], '2026-06'), [
+    { category: 'eating_out', amount_paise: 226, split_paise: 51 },
+    { category: null, amount_paise: 30, split_paise: 0 },
+  ]);
+});
+
+test('suggestions include defaults, deduplicate and filter custom tags', () => {
+  assert.equal(suggestions('', ['food']).filter(c => c.id === 'food').length, 1);
+  assert.deepEqual(suggestions('Pet C', ['pet_care']), [{ id: 'pet_care', label: 'Pet care' }]);
+  assert.deepEqual(suggestions('new category', []), []);
+});

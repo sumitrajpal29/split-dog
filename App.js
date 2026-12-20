@@ -1,3 +1,5 @@
+import { CategoryField, rememberCategory } from './CategoryField';
+import { categoryKey } from './categories';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Clipboard, AppState, ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -50,6 +52,7 @@ function GroupForm({ onSave, onClose }) {
 }
 
 function ExpenseForm({ group, entry, onSave, onDelete, onClose }) {
+  const [category, setCategory] = useState(entry?.category ?? "");
   const [description, setDescription] = useState(entry?.description ?? '');
   const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : '');
   const [payer, setPayer] = useState(entry?.payer ?? group.members[0].id);
@@ -68,7 +71,8 @@ function ExpenseForm({ group, entry, onSave, onDelete, onClose }) {
       const ordered = group.members.map(member => member.id).filter(id => participants.includes(id));
       const shares = splitAmount(total, mode, ordered, values);
       onSave({ id: entry?.id ?? moneyId(), kind: 'expense', createdAt: entry?.createdAt ?? Date.now(), spentOn: entry?.spentOn,
-        description: description.trim(), amount: total, payer, shares, mode, values });
+        category: categoryKey(category), description: description.trim(), amount: total, payer, shares, mode, values });
+      void rememberCategory(null, category);
     } catch (reason) {
       setError(reason.message);
     }
@@ -76,6 +80,7 @@ function ExpenseForm({ group, entry, onSave, onDelete, onClose }) {
   return <Dialog title={entry ? 'Edit expense' : 'Add expense'} onClose={onClose}>
     <Field label="Description" value={description} onChangeText={setDescription} placeholder="Dinner" />
     <Field label="Amount (₹)" value={amount} onChangeText={setAmount} numeric />
+    <CategoryField value={category} onChange={setCategory} />
     <Text style={styles.label}>Paid by</Text>
     <Chips choices={choices} selected={[payer]} onSelect={setPayer} />
     <Text style={styles.label}>Split between</Text>
@@ -467,7 +472,8 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
         result = await supabase.from('money_accounts').upsert({ id, name: name.trim(), kind, opening_paise: units },
           { ignoreDuplicates: true });
       } else if (action === 'Purchase') {
-        await savePersonalExpense(await clientForAccount(userId), userId, { id, description: name.trim(), amount: units, spentOn: date, accountId: destination, ...tags });
+        await savePersonalExpense(await clientForAccount(userId), userId, { id, description: name.trim(), amount: units, spentOn: date, accountId: destination, ...tags, category: categoryKey(tags.category) });
+        void rememberCategory(userId, tags.category);
       } else if (action === 'Statement') {
         result = await supabase.from('card_statements').upsert({
           id, card_id: destination, issued_on: date, due_on: due, billed_paise: units,
@@ -509,8 +515,9 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
         selected={[destination ?? 'none']} onSelect={id => setDestination(id === 'none' ? null : id)} />
     </>}
     {action === 'Purchase' && <>
+      <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />
       <Button title={details ? 'Hide details' : 'Add details'} secondary onPress={() => setDetails(!details)} />
-      {details && Object.entries({ category: 'Category', paymentMedium: 'Payment medium', mood: 'Mood after purchase' }).map(([key, label]) =>
+      {details && Object.entries({ paymentMedium: 'Payment medium', mood: 'Mood after purchase' }).map(([key, label]) =>
         <Field key={key} label={label + ' (optional)'} value={tags[key] ?? ''} maxLength={40}
           onChangeText={value => setTags(previous => ({ ...previous, [key]: value.toLowerCase().trimStart().replace(/ +/g, '_') || null }))} />)}
     </>}
@@ -698,8 +705,12 @@ function Ledger({ session, incomingInvite, clearInvite }) {
           {entry.kind === 'expense' && <Button title="Edit or delete" secondary onPress={() => setDialog({ type: "expense", entry })} />}
         </View>) : <Text style={styles.body}>Your expenses and repayments will appear here.</Text>}</View>
       </> : tab === 'Personal' ? <>
-        <Text accessibilityRole="header" style={styles.heading}>Personal</Text>
-        {showPersonal && <PersonalOverview userId={userId} items={available}
+        <View style={styles.row}>
+          <Text accessibilityRole="header" style={styles.heading}>Personal</Text>
+          <Button secondary title="Analytics" onPress={() => openDialog('analytics')} />
+        </View>
+        {showPersonal && <PersonalOverview analytics={dialog?.type === 'analytics'} onClose={() => setDialog(null)}
+          userId={userId} items={available}
           revision={cloudVersion} onAdd={() => setDialog({ type: 'quick', mode: 'Personal' })}
           onEdit={entry => setDialog({ type: "editPersonal", entry })} onHistory={() => openDialog('personalHistory')} />}
       </> : <>

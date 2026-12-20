@@ -180,3 +180,39 @@ test('private details update and clear only the signed-in member’s note', asyn
   await savePrivateDetails(client, 'me', 'g', 'e', {});
   assert.deepEqual(writes, [{ ...key, category: 'travel', payment_medium: 'cash', mood: 'happy' }, key]);
 });
+
+import { deviceHistory, logChange, reverseGuestChange } from './history.js';
+
+test('guest undo restores full entries, rejects stale actions and keeps repayments', () => {
+  const group = { id: 'g', members: [{ id: 'u', name: 'Me' }] };
+  const entry = { id: 'e', createdAt: 1, kind: 'expense', description: 'Tea', payer: 'u',
+    amount: 100, shares: [{ member: 'u', amount: 100 }], mode: 'Percent', values: { u: '100' }, category: 'food' };
+  const payment = { kind: 'payment', id: 'p' };
+  group.entries = [entry, payment];
+  group.history = logChange(group, null, entry);
+  const [added] = deviceHistory(group);
+  const edit = { ...entry, description: 'Coffee' };
+  group.history = logChange(group, entry, edit);
+  group.entries = [edit, payment];
+  assert.throws(() => reverseGuestChange(group, added), /latest/);
+  const restored = reverseGuestChange(group, deviceHistory(group)[0]);
+  assert.deepEqual(restored.entries, [entry, payment]);
+  const removed = reverseGuestChange({ ...group, history: [added.source], entries: [entry, payment] }, added);
+  assert.deepEqual(removed.entries, [payment]);
+  const [deleted] = deviceHistory(removed);
+  const revived = reverseGuestChange(removed, deleted);
+  assert.deepEqual(revived.entries, [entry, payment]);
+  assert.throws(() => reverseGuestChange(revived, deleted), /latest/);
+});
+
+test('legacy device history links unique purchases and refuses ambiguous matches', () => {
+  const entry = { id: 'a', kind: 'expense', payer: 'u', description: 'Taxi', amount: 100,
+    mode: 'Equal', shares: [{ member: 'u', amount: 100 }] };
+  const group = { id: 'g', members: [{ id: 'u', name: 'Me' }], entries: [entry] };
+  const [{ current_entry }] = logChange(group, null, entry);
+  group.history = [{ current_entry, action: 'added', previous: null }];
+  assert.equal(deviceHistory(group)[0].expense_id, 'a');
+  group.entries.push({ ...entry, id: 'b' });
+  assert.equal(deviceHistory(group)[0].expense_id, undefined);
+  assert.throws(() => reverseGuestChange(group, deviceHistory(group)[0]), /safely/);
+});

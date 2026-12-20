@@ -1,3 +1,4 @@
+import { logChange, reverseGuestChange } from './history.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Keep the original key and array so existing local ledgers remain importable.
@@ -48,22 +49,19 @@ export async function importGuestItem(id, owner, self, upload) {
     if (!item || (item.claimedBy && item.claimedBy !== owner)) throw Error('Item unavailable. Refresh the list.');
     return rows.map(i => i === item ? { ...i, claimedBy: owner, claimSelf: i.self ?? self } : i);
   });
-  await upload(items.find(i => i.id === id));
+  // Undo snapshots can include deleted device entries and private details.
+  const { history, ...record } = items.find(i => i.id === id);
+  await upload(record);
   return change(rows => rows.filter(i => !(i.id === id && i.claimedBy === owner)));
 }
 
-function logChange(group, before, after) {
-  function snapshot(entry) {
-    if (!entry) return null;
-    const name = id => group.members.find(m => m.id === id)?.name;
-    return { description: entry.description, amount: entry.amount, day: entry.spentOn,
-      method: entry.mode, payer: name(entry.payer),
-      shares: entry.shares.map(s => ({ name: name(s.member), amount: s.amount })) };
-  }
-  const event = { actor: 'This device', happened_at: Date.now(),
-    action: !after ? 'deleted' : before ? 'edited' : 'added',
-    previous: snapshot(before), current_entry: snapshot(after) };
-  return [event, ...(group.history ?? [])];
+export function undoGuestHistory(event, newId) {
+  return change(items => {
+    const group = items.find(item => item.id === event.group_id && !item.claimedBy);
+    if (!group) throw Error('Group unavailable. Refresh and try again.');
+    const updated = reverseGuestChange(group, event, newId);
+    return items.map(item => item === group ? updated : item);
+  });
 }
 
 export function changeGuestPersonal(original, replacement) {

@@ -1,3 +1,5 @@
+import { deviceHistory } from './history';
+import { undoGuestHistory } from './guestStore';
 import { ExpenseDays } from './ExpenseDays';
 import { groupActivity } from './spending';
 import { categoryLabel } from './categories';
@@ -414,30 +416,99 @@ function Snapshot({ item, label }) {
   </View>;
 }
 
-export function SplitHistory({ userId, groups, onClose }) {
-  const [rows, setRows] = useState(() => userId ? [] : groups.flatMap(group =>
-    (group.history ?? []).map(event => ({ ...event, groups: { name: group.name } })))
-    .sort((a,b) => b.happened_at - a.happened_at));
+function undoMessage(event) {
+  const item = event.previous ?? event.current_entry;
+  const label = item.description + ' · ' + money(item.amount);
+  if (event.action === 'added') return 'Delete ' + label + '?';
+  const exact = !event.before && item.method.toLowerCase() === 'percent'
+    && item.shares[0]?.percentage_basis_points == null;
+  return 'Restore ' + label + '?' + (exact ? ' This older record will use exact amounts because percentages were not saved.' : '');
+}
+
+export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
+  const [pages, setPages] = useState([]);
   const [more, setMore] = useState(!!userId);
+  const [confirm, setConfirm] = useState(null);
+  const [notice, setNotice] = useState('');
   const { busy, error, run } = useSave();
-  function load() {
-    return run(async () => {
-      const page = await splitHistory(supabase, rows[rows.length - 1]?.id);
-      setRows([...rows, ...page]);
-      setMore(page.length === 30);
-    });
+  const rows = userId ? pages : groups.flatMap(deviceHistory).sort((a,b) => b.happened_at - a.happened_at);
+  async function load(reset = false) {
+    const page = await splitHistory(supabase, reset ? null : pages.at(-1)?.id);
+    setPages(reset ? page : [...pages, ...page]);
+    setMore(page.length === 30);
   }
-  useEffect(() => { if (userId) void load(); }, []);
+  useEffect(() => { if (userId) void run(() => load(true)); }, []);
+
+  async function open(event) {
+    const group = groups.find(g => g.id === event.group_id);
+    if (!event.expense_id) {
+      if (event.action === 'deleted') return setConfirm(event);
+      throw Error('This older record cannot be matched to a unique expense.');
+    }
+    const entry = userId ? await request(supabase.from('expenses')
+      .select('id,description,amount_paise,spent_on,updated_at,payer_id,groups(name,created_by),shared_expense_notes(category)')
+      .eq('group_id', event.group_id).eq('id', event.expense_id)
+      .eq('shared_expense_notes.owner_id', userId).maybeSingle())
+      : group?.entries.find(e => e.id === event.expense_id);
+    if (!entry) {
+      const last = userId ? await request(supabase.from('split_history').select('*,groups(name)')
+        .eq('group_id', event.group_id).eq('expense_id', event.expense_id).order('id',{ascending:false}).limit(1).maybeSingle())
+        : rows.find(h => h.group_id === event.group_id && h.expense_id === event.expense_id);
+      if (last?.action === 'deleted') return setConfirm(last);
+      throw Error('This expense is no longer available.');
+    }
+    const target = userId ? { id: event.group_id, name: entry.groups.name, creator: entry.groups.created_by, members: [] } : group;
+    const [row] = groupActivity(target, [entry], id => target.members.find(m => m.id === id)?.name);
+    onSpend({ ...row, fromHistory: true });
+  }
+
+  async function undo(event) {
+    if (userId) {
+      await request(supabase.rpc('undo_split_history', { p_history: event.id }));
+      onChanged();
+    } else {
+      onChanged(await undoGuestHistory(event, moneyId()));
+    }
+    setConfirm(null);
+    setNotice('Change undone. Balances updated.');
+    if (userId) await load(true);
+  }
+  const dismiss = () => { if (!busy) { setConfirm(null); setNotice(''); } };
+  if (confirm) return <Dialog title="Undo change" onClose={dismiss}>
+    <Text style={styles.label}>{confirm.groups?.name}</Text>
+    <Text style={styles.body}>{undoMessage(confirm)}</Text>
+    <Text style={styles.small}>This updates group balances and records a new history entry. Repayments stay unchanged.</Text>
+    {userId && confirm.action !== 'edited' && <Text style={styles.small}>Deleted private notes and payment account links cannot be recovered.</Text>}
+    {!!error && <Text style={styles.error}>{error}</Text>}
+    <Button title="Confirm undo" disabled={busy} onPress={() => run(() => undo(confirm))} />
+    <Button title="Cancel" secondary disabled={busy} onPress={dismiss} />
+  </Dialog>;
+  const seen = new Set();
   return <Dialog title="Split history" onClose={onClose}>
-    {rows.map((event, index) => <View key={event.id ?? index} style={styles.card}>
-      <Text style={styles.label}>{event.actor} {event.action} an expense · {event.groups?.name}</Text>
-      <Text style={styles.small}>{new Date(event.happened_at).toLocaleString()}</Text>
-      <Snapshot item={event.previous} label={event.current_entry ? 'Before · ' : ''} />
-      <Snapshot item={event.current_entry} label={event.previous ? 'After · ' : ''} />
-    </View>)}
+    {!!notice && <Text accessibilityLiveRegion="polite" style={styles.body}>{notice}</Text>}
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    {rows.map(event => {
+      const key = event.group_id + ':' + event.expense_id;
+      const superseded = !!event.expense_id && seen.has(key);
+      seen.add(key);
+      return <View key={event.id ?? event.group_id + ':' + event.position} style={styles.card}>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => run(() => open(event))}>
+          <View style={{ minHeight: 48, paddingRight: 94 }}>
+            <Text style={styles.label}>{event.actor} {event.action} an expense · {event.groups?.name}</Text>
+            <Text style={styles.small}>{new Date(event.happened_at).toLocaleString()}</Text>
+          </View>
+          <Snapshot item={event.previous} label={event.current_entry ? 'Before · ' : ''} />
+          <Snapshot item={event.current_entry} label={event.previous ? 'After · ' : ''} />
+          {superseded && <Text style={styles.small}>Only the latest change can be undone.</Text>}
+        </Pressable>
+        <View style={{ position: 'absolute', top: 12, right: 12, opacity: superseded ? 0.45 : 1 }}>
+          <Button secondary title="Undo" disabled={busy || superseded}
+            onPress={() => run(async () => setConfirm(event))} />
+        </View>
+      </View>;
+    })}
     {!more && !rows.length && <Text style={styles.body}>New split expenses, edits and deletions will appear here.</Text>}
     {busy && <ActivityIndicator />}
-    {!!error && <Text style={styles.error}>{error}</Text>}
-    {more && !busy && <Button secondary title={error ? 'Retry' : 'Older changes'} onPress={load} />}
+    {more && !busy && <Button secondary title={error ? 'Retry' : 'Older changes'} onPress={() => run(() => load())} />}
   </Dialog>;
 }

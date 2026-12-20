@@ -798,10 +798,12 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       onClose={closeDialog} />}
     {dialog?.type === 'quick' && <QuickAdd userId={userId} initialMode={dialog.mode} group={dialog.group}
       deviceGroups={deviceGroups} onClose={closeDialog} onSaved={mode => { setTab(mode); refreshCloud(); }} onLocal={saveQuickLocal} />}
-    {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={deviceGroups} onClose={closeDialog} />}
+    {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={deviceGroups} onClose={closeDialog}
+      onChanged={items => { if (items) setGroups(items); else refreshCloud(); }}
+      onSpend={row => setDialog({ type: 'spend', row })} />}
     {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={closeDialog}
       onEdit={edit => setDialog({ type: edit.group && !userId ? 'expense' : 'editPersonal', ...edit })}
-      onOpenGroup={dialog.row.groupTotal ? undefined : () => {
+      onOpenGroup={dialog.row.groupTotal && !dialog.row.fromHistory ? undefined : () => {
         if (userId) setDialog({ type: 'spendGroup', group: dialog.row.group });
         else { setActive(dialog.row.group.id); closeDialog(); }
       }}

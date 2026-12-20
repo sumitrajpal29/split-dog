@@ -136,3 +136,39 @@ export function splitHistory(client, before) {
   if (before) query = query.lt('id', before);
   return dataFrom(query);
 }
+
+// Fetch the selected month's entries only when a category is opened.
+export async function categoryExpenses(client, userId, month, category) {
+  const [year, number] = month.split('-').map(Number);
+  const next = new Date(Date.UTC(year, number, 1)).toISOString().slice(0, 10);
+  async function collect(query, date = 'spent_on') {
+    const rows = [];
+    let cursor = null;
+    do {
+      const result = await page(query().gte(date, month + '-01').lt(date, next), date, cursor);
+      rows.push(...result.items);
+      cursor = result.nextCursor;
+    } while (cursor);
+    return rows;
+  }
+  const [personal, shared, charges] = await Promise.all([
+    collect(() => {
+      const query = client.from('personal_expenses').select('id,description,spent_on,amount_paise')
+        .eq('owner_id', userId);
+      return category == null ? query.is('category', null) : query.eq('category', category);
+    }),
+    collect(() => client.from('expenses')
+      .select('id,description,spent_on,expense_shares!inner(amount_paise,group_members!inner(user_id)),shared_expense_notes(category)')
+      .eq('expense_shares.group_members.user_id', userId)
+      .eq('shared_expense_notes.owner_id', userId)),
+    category === 'loan_charges' ? collect(() => client.from('loan_installments')
+      .select('id,paid_on,charges_paise').eq('owner_id', userId).gt('charges_paise', 0), 'paid_on') : [],
+  ]);
+  return [
+    ...personal.map(e => ({ ...e, day: e.spent_on, amount: Number(e.amount_paise) })),
+    ...shared.filter(e => (e.shared_expense_notes[0]?.category ?? null) === category)
+      .map(e => ({ id: e.id, day: e.spent_on, description: e.description, shared: true,
+        amount: Number(e.expense_shares[0].amount_paise) })).filter(e => e.amount > 0),
+    ...charges.map(e => ({ id: 'loan-' + e.id, day: e.paid_on, description: 'Loan charges', amount: Number(e.charges_paise) })),
+  ];
+}

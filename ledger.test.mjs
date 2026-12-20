@@ -45,3 +45,41 @@ test('suggestions include defaults, deduplicate and filter custom tags', () => {
   assert.deepEqual(suggestions('Pet C', ['pet_care']), [{ id: 'pet_care', label: 'Pet care' }]);
   assert.deepEqual(suggestions('new category', []), []);
 });
+
+import { pieSlices, sliceAt, visibleTabs } from './categories.js';
+import { categoryExpenses } from './ledgerStore.js';
+
+test('tab preferences keep a usable navigation bar', () => {
+  assert.deepEqual(visibleTabs(['Personal']), ['Split']);
+  assert.deepEqual(visibleTabs(['Split']), ['Personal']);
+  assert.deepEqual(visibleTabs(['Personal', 'Split']), ['Personal', 'Split']);
+  assert.deepEqual(visibleTabs(), ['Personal', 'Split']);
+});
+
+test('pie taps follow clockwise slices starting at noon', () => {
+  const rows = [{ amount_paise: '75' }, { amount_paise: '25' }];
+  const slices = pieSlices(rows, 100);
+  assert.equal(slices[1].start, 270);
+  assert.equal(sliceAt(slices, 0, -1), rows[0]);
+  assert.equal(sliceAt(slices, -1, 1), rows[0]);
+  assert.equal(sliceAt(slices, -1, -1), rows[1]);
+  assert.equal(sliceAt(pieSlices([rows[0]], 75), -1, -1), rows[0]);
+});
+
+test('monthly detail includes only matching private notes and own shares, including untagged splits', async () => {
+  const client = { from(table) {
+    const data = table === 'expenses' ? [
+      { id: 'a', shared_expense_notes: [], expense_shares: [{ amount_paise: 25 }] },
+      { id: 'b', shared_expense_notes: [{ category: 'food' }], expense_shares: [{ amount_paise: 44 }] },
+    ] : [];
+    return {
+      select() { return this; }, eq() { return this; }, is() { return this; },
+      gte(_, day) { assert.equal(day, '2026-12-01'); return this; },
+      lt(_, day) { assert.equal(day, '2027-01-01'); return this; },
+      order() { return this; }, limit() { return { data }; },
+    };
+  } };
+  const amounts = async key => (await categoryExpenses(client, 'me', '2026-12', key)).map(row => row.amount);
+  assert.deepEqual(await amounts(null), [25]);
+  assert.deepEqual(await amounts('food'), [44]);
+});

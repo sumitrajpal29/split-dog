@@ -26,3 +26,24 @@ export function deviceCategories(rows, month) {
   }
   return [...groups.values()];
 }
+
+export const tabs = ['Personal', 'Split'];
+
+export function visibleTabs(hidden) {
+  const visible = tabs.filter(tab => !hidden?.includes(tab));
+  return visible.length ? visible : tabs;
+}
+
+export function pieSlices(rows, total) {
+  let sum = 0;
+  return rows.map(row => {
+    const start = 360 * sum / total;
+    sum += Number(row.amount_paise);
+    return { row, start, end: 360 * sum / total };
+  });
+}
+
+export function sliceAt(slices, x, y) {
+  const angle = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
+  return slices.find(slice => angle < slice.end)?.row;
+}

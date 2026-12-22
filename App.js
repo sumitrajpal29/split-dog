@@ -1,11 +1,13 @@
 import { UserError, userMessage } from './errors.js';
 import { ExpenseDays } from './ExpenseDays';
-import { groupActivity } from './spending';
+import { deviceSpending, groupActivity } from './spending';
 import { RequireCategory } from './CategoryField';
 import { categorySettingKey } from './spendEntry';
-import { tabs, visibleTabs } from './categories';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking, Platform, Clipboard, AppState, ActivityIndicator, Modal, Pressable, ScrollView, Switch, Text, View } from 'react-native';
+import { AppHeader, BudgetForm, CustomizeHome, Dashboard, FloatingAdd, NavRow, Toggle } from './Home';
+import { homePreferences } from './homePreferences';
+import { UnifiedHistory } from './UnifiedHistory';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Linking, Platform, Clipboard, AppState, ActivityIndicator, BackHandler, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { balancesFor, parseMoney, suggestPayments } from './ledger.js';
@@ -16,13 +18,13 @@ import { deleteGroupExpense, deletePersonalExpense, readMonthlyRecap, watchLedge
 
 import { reconcileReminders, saveDays, selectedDays, supportsReminders } from './cardReminders';
 
-import { Icon, IconButton, money, moneyId, today, Button, CloseButton, Chips, Dialog, Field, styles } from './ui';
+import { Icon, IconButton, money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 import { FinanceTools } from './FinanceTools';
 import { convertGuestExpense, changeGuestPersonal, addGuestItem, guestItems, writeGuestEntry } from './guestStore';
 import { GuestImports, JoinGroup } from './GuestTransfers';
 import { inviteCode } from './invitations';
-import { PersonalOverview } from './PersonalHistory';
-import { CloudDetail, SpendingActions, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
+import { Analytics } from './PersonalHistory';
+import { CreatedNotice, CloudDetail, SpendingActions, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
 
 
 function GroupForm({ onSave, onClose }) {
@@ -104,18 +106,17 @@ function SignInForm({ onClose }) {
 
   return <Dialog title="Sign in" onClose={() => { if (!inFlight.current) onClose(); }}>
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    <Button title="Continue with Google" onPress={submit} disabled={pending} />
+    <Text style={styles.body}>Your guest expenses stay on this device. After signing in, choose which records to bring into your account.</Text>
+    {supabase ? <Button title="Continue with Google" onPress={submit} disabled={pending} />
+      : <Text style={styles.small}>Sign-in is unavailable in this build. You can keep using Split Dog on this device.</Text>}
+    <Button secondary title="Continue as guest" onPress={onClose} disabled={pending} />
   </Dialog>;
 }
 
 function Account({ session, onClose }) {
   const [connection,setConnection]=useState(false);
-  const [showSignIn, setShowSignIn] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState('');
-
-
-  if (!supabase) return null;
 
   async function signOut() {
     if (signingOut) return;
@@ -131,15 +132,13 @@ function Account({ session, onClose }) {
     }
   }
 
-  if (showSignIn) return <SignInForm onClose={() => setShowSignIn(false)} />;
   return <Dialog title="Account & sync" onClose={onClose}>
     <View style={styles.row}>
       <View style={styles.flex}>
         <Text style={styles.label}>Account</Text>
-        <Text style={styles.small}>{session === undefined ? 'Checking session…' : (session?.user.email || session?.user.phone || 'Signed out')}</Text>
+        <Text style={styles.small}>{session.user.email || session.user.phone || 'Signed in'}</Text>
       </View>
-      {session ? <Button title="Sign out" secondary onPress={signOut} disabled={signingOut} />
-        : <Button title="Sign in" secondary onPress={() => setShowSignIn(true)} disabled={session === undefined} />}
+      <Button title="Sign out" secondary onPress={signOut} disabled={signingOut} />
     </View>
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button title="Connection status" secondary onPress={()=>setConnection(!connection)} />
@@ -147,7 +146,9 @@ function Account({ session, onClose }) {
   </Dialog>;
 }
 
-function MoneyScreen({ userId, onClose }) {
+function MoneyScreen({ userId, onClose, transfer = false }) {
+  const [created, setCreated] = useState(null);
+  const transferRequested = useRef(transfer);
   const [accounts, setAccounts] = useState([]);
   const [statements, setStatements] = useState([]);
   const [monthlySpending, setMonthlySpending] = useState('0');
@@ -173,6 +174,10 @@ function MoneyScreen({ userId, onClose }) {
         if (balances.error || bills.error) throw balances.error ?? bills.error;
         if (current && request === generation) {
           setAccounts(balances.data);
+          if (transferRequested.current) {
+            transferRequested.current = false;
+            if (balances.data.length > 1 && balances.data.some(a => a.kind !== 'card')) setForm({ action: 'Transfer' });
+          }
           setStatements(bills.data);
           if (supportsReminders) void reconcileReminders(supabase, userId).catch(() => {});
           setMonthlySpending(recap.spending_paise);
@@ -192,11 +197,14 @@ function MoneyScreen({ userId, onClose }) {
   if (form?.action === 'Reminders') return <CardReminderForm bill={form.bill} userId={userId} onClose={() => setForm(null)} />;
   if (form?.action === 'Loans') return <LoanScreen accounts={accounts} userId={userId}
     onClose={() => { setForm(null); setRevision(n => n + 1); }} />;
-  if (form?.action === 'Purchase') return <QuickAdd personalOnly userId={userId}
+  if (form?.action === 'Purchase') return <QuickAdd personalOnly userId={userId} onCreated={setCreated}
     onClose={() => setForm(null)} onSaved={() => setRevision(n => n + 1)} />;
   if (form) return <MoneyForm key={form.action + (form.bill?.id ?? '')} {...form} accounts={accounts} userId={userId}
     onClose={() => setForm(null)} onSaved={() => { setForm(null); setRevision(n => n + 1); }} />;
-  return <Dialog title="Money" onClose={onClose}>
+  return <Dialog title="Accounts, cards & loans" onClose={onClose}>
+    {created && <CreatedNotice created={created} onDismiss={() => setCreated(null)} onUndone={() => setRevision(n => n + 1)} />}
+    {transfer && ready && (accounts.length < 2 || !accounts.some(a => a.kind !== 'card')) &&
+      <Text style={styles.small}>To transfer, add at least two accounts including a bank or cash account.</Text>}
     {!!error && <><Text accessibilityRole="alert" style={styles.error}>{error}</Text>
       <Button title="Retry" onPress={() => setRevision(n => n + 1)} /></>}
     {!ready && !error && <ActivityIndicator />}
@@ -507,14 +515,7 @@ function DatabaseStatus() {
   </View>;
 }
 
-function MenuItem({ title, onPress }) {
-  return <Pressable accessibilityRole="button" onPress={onPress} style={styles.listRow}>
-    <Text style={styles.body}>{title}</Text>
-  </Pressable>;
-}
-
 const settingsKey = 'split-dog-display-settings';
-const lastTabKey = 'split-dog-last-tab';
 
 function Ledger({ session, incomingInvite, clearInvite }) {
   const [guestUpi,setGuestUpi]=useState('');
@@ -525,36 +526,48 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   useEffect(()=>{if(session)return;let live=true;AsyncStorage.getItem('split-dog-device-upi').then(v=>{if(live)setGuestUpi(v??'');}).catch(()=>{});return()=>{live=false;};},[]);
   const [groups, setGroups] = useState(null);
   const [active, setActive] = useState(null);
-  const [tab, setCurrentTab] = useState(null);
+  const userId = session?.user.id;
+  const [tab, setTab] = useState('Home');
+  const [now, setNow] = useState(today);
+  const [month, selectMonth] = useState(null);
+  const [created, setCreated] = useState(null);
+  const dismissCreated = useCallback(() => setCreated(null), []);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsError, setSettingsError] = useState('');
-  const [settings, setSettings] = useState({});
+  const [settings, setSettings] = useState(null);
+  const [home, setHome] = useState(homePreferences);
   const [requireCategory, setRequireCategory] = useState(false);
-  const categoryKey = categorySettingKey(session?.user.id);
-  const visible = visibleTabs(settings.hidden);
+  const categoryKey = categorySettingKey(userId);
+  const homeKey = 'split-dog-home:' + (userId ?? 'guest');
+  const available = useMemo(() => groups?.filter(item => !item.claimedBy || item.claimedBy === userId) ?? [], [groups, userId]);
+  const deviceGroups = available.filter(item => item.members && !item.claimedBy);
+  const group = !session && deviceGroups.find(item => item.id === active);
+  useEffect(() => {
+    const refreshDate = () => setNow(today());
+    const timer = setInterval(refreshDate, 60000);
+    const foreground = AppState.addEventListener('change', refreshDate);
+    return () => { clearInterval(timer); foreground.remove(); };
+  }, []);
   useEffect(() => {
     let live = true;
-    AsyncStorage.multiGet([lastTabKey, settingsKey, categoryKey]).then(([[, saved], [, raw], [, required]]) => {
+    AsyncStorage.multiGet([settingsKey, categoryKey, homeKey]).then(([[, raw], [, required], [, dashboard]]) => {
       if (!live) return;
       setRequireCategory(required === 'true');
-      const prefs = JSON.parse(raw || '{}');
-      const allowed = visibleTabs(prefs.hidden);
+      const prefs = JSON.parse(raw || '{}') || {};
       setSettings(prefs);
-      setCurrentTab(allowed.includes(saved) ? saved : allowed[0]);
-    }).catch(() => { if (live) setCurrentTab(tabs[0]); });
+      setHome(homePreferences(dashboard ? JSON.parse(dashboard)
+        : { hiddenSections: prefs.hidden?.includes('Split') ? ['splits'] : [] }));
+    }).catch(issue => { if (live) { setSettings({}); setSettingsError(userMessage(issue, 'settings')); } });
     return () => { live = false; };
-  }, [categoryKey]);
-  function setTab(next) {
-    const target = visible.includes(next) ? next : visible[0];
-    setCurrentTab(target);
-    AsyncStorage.setItem(lastTabKey, target).catch(() => {});
-  }
-  function updateSettings(changes) {
-    const next = { ...settings, ...changes };
-    const allowed = visibleTabs(next.hidden);
-    if (!allowed.includes(tab)) selectTab(allowed[0]);
-    setSettings(next);
+  }, [categoryKey, homeKey]);
+  function persist(key, value) {
     setSettingsError('');
-    AsyncStorage.setItem(settingsKey, JSON.stringify(next)).catch(issue => setSettingsError(userMessage(issue, 'settings')));
+    AsyncStorage.setItem(key, JSON.stringify(value)).catch(issue => setSettingsError(userMessage(issue, 'settings')));
+  }
+  function updateHome(changes) {
+    const next = homePreferences({ ...home, ...changes });
+    setHome(next);
+    persist(homeKey, next);
   }
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
@@ -587,7 +600,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       setTab('Split');
       setActive(openGroup ? item.id : null);
     } else if (item.kind === 'personal') {
-      setTab('Personal');
+      setTab('Home');
     }
     setDialog(null);
   }
@@ -596,24 +609,40 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     setDialog({ type: 'join', code: incomingInvite });
     clearInvite();
   }, [incomingInvite]);
-  if (loading || tab === null) return <ActivityIndicator style={styles.safe} />;
+  useEffect(() => {
+    if (tab === 'Home' && !group) return;
+    const handler = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (group) setActive(null);
+      else setTab('Home');
+      return true;
+    });
+    return () => handler.remove();
+  }, [tab, group]);
+  if (loading || settings === null) return <ActivityIndicator style={styles.safe} />;
   if (!groups) return <SafeAreaView style={styles.safe}><View style={styles.content}>
     <Text accessibilityRole="alert" style={styles.error}>{error}</Text><Button title="Try again" onPress={load} />
   </View></SafeAreaView>;
-  const available = groups.filter(item => !item.claimedBy || item.claimedBy === session?.user.id);
-  const deviceGroups = available.filter(item => item.members && !item.claimedBy);
-  const group = !session && deviceGroups.find(item => item.id === active);
   const deviceBalances = !session && tab === 'Split' && !group
     ? deviceGroups.map(item => ({ ...item, balance: balancesFor(item)[item.self ?? item.members[0].id] ?? 0 }))
     : [];
-  const userId = session?.user.id;
   const closeDialog = () => setDialog(null);
-  const openDialog = type => setDialog({ type });
-  const showPersonal = !['money', 'finance', 'profile', 'income'].includes(dialog?.type);
-
-  function selectTab(next) {
-    setActive(null);
-    setTab(next);
+  const openDialog = (type, props) => {
+    if (type === 'history') setHistoryOpen(true);
+    setDialog({ type, ...props });
+  };
+  const openSpend = row => openDialog('spend', { row });
+  const returnFromSpend = () => historyOpen ? openDialog('history') : closeDialog();
+  const showSplits = () => { setTab('Split'); setActive(null); closeDialog(); };
+  const onCreated = notice => { if (!notice.inGroupDialog) setCreated(notice); };
+  const onUndone = items => { if (items) setGroups(items); else refreshCloud(); };
+  const title = group ? group.name : tab === 'Home' ? 'Split Dog' : 'Splits';
+  const isHome = tab === 'Home' && !group;
+  const add = () => openDialog('quick', { mode: isHome ? 'Personal' : 'Split', group: group || undefined });
+  function paymentProfile() {
+    if (userId) return openDialog('profile');
+    setUpiDraft(guestUpi);
+    setProfileError('');
+    openDialog('guestProfile');
   }
 
   async function saveQuickLocal(item, groupId) {
@@ -638,21 +667,14 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   }
   return <RequireCategory.Provider value={requireCategory}>
   <SafeAreaView style={styles.safe}>
-    <View style={styles.appBar}>
-      <View style={[styles.shellWidth, styles.row]}>
-        <Text style={styles.brand}>Split Dog</Text>
-        <IconButton icon="menu" label="Open menu" onPress={() => openDialog('menu')} />
-      </View>
-    </View>
-    <ScrollView key={group?.id || tab} style={styles.flex} contentContainerStyle={styles.content}>
+    <AppHeader title={title} session={session} onAccount={() => openDialog(userId ? 'account' : 'signIn')}
+      onBack={isHome ? null : () => group ? setActive(null) : setTab('Home')} />
+    <ScrollView key={group?.id || tab} style={styles.flex} contentContainerStyle={[styles.content,
+      { maxWidth: 560, paddingHorizontal: 20, paddingTop: 6, paddingBottom: 25, gap: 13 }]}>
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      {!!settingsError && <Text accessibilityRole="alert" style={styles.error}>{settingsError}</Text>}
       {group ? <>
-        <View style={styles.hero}>
-          <IconButton icon="arrow-left" label={tab === 'Personal' ? 'Back to Personal' : 'Back to splits'} onPress={() => setActive(null)} />
-          <Text style={styles.heading}>{group.name}</Text>
-          <Text style={styles.body}>{group.members.length} members · INR</Text>
-          <Button icon="plus" title="Add expense" onPress={() => setDialog({ type: 'quick', group })} />
-        </View>
+        <Text style={styles.small}>{group.members.length} members · INR</Text>
         <Text style={styles.section}>Balances</Text>
         <View style={styles.card}>{group.members.map(person => <View key={person.id} style={styles.row}>
           <Text style={[styles.body, styles.flex]}>{person.name}</Text>
@@ -669,113 +691,101 @@ function Ledger({ session, incomingInvite, clearInvite }) {
         {group.entries.length ? <ExpenseDays rows={groupActivity(group, group.entries, member)}
           onSpend={row => setDialog({ type: 'spend', row })} />
           : <Text style={styles.body}>Your expenses and repayments will appear here.</Text>}
-      </> : tab === 'Personal' ? <>
-        <View style={styles.row}>
-          <Text accessibilityRole="header" style={styles.heading}>Personal</Text>
-          <IconButton icon={settings.chart === 'Pie' ? 'chart-pie' : 'chart-bar'} label="Analytics" onPress={() => openDialog('analytics')} />
-        </View>
-        {showPersonal && <PersonalOverview chart={settings.chart} analytics={dialog?.type === 'analytics'} onClose={() => setDialog(null)}
-          userId={userId} items={available}
-          revision={cloudVersion} onAdd={() => setDialog({ type: 'quick', mode: 'Personal' })}
-          onSpend={row => setDialog({ type: 'spend', row })} />}
-      </> : <>
-        <View style={styles.row}>
-          <Text accessibilityRole="header" style={styles.heading}>Split</Text>
-          <IconButton icon="history" label="Split history" onPress={() => openDialog('splitHistory')} />
-        </View>
-        {session ? <CloudLedgers userId={userId} revision={cloudVersion}
-          onAdd={() => setDialog({ type: 'quick', mode: 'Split' })} /> : <>
-          <SplitSummary balances={deviceBalances.map(item => item.balance)} />
-          <Button icon="plus" title="Add split" onPress={() => setDialog({ type: 'quick', mode: 'Split' })} />
-          <Text style={styles.section}>Groups &amp; one-offs</Text>
-          {deviceBalances.length ? deviceBalances.map(item => <SplitRow key={item.id}
-            name={item.name} detail={item.kind === 'one_off' ? 'One-off split' : item.members.length + ' members'}
-            balance={item.balance} onPress={() => setActive(item.id)} />)
-            : <Text style={styles.small}>Your groups and one-off splits will appear here.</Text>}
+      </> : isHome ?
+        <Dashboard userId={userId} items={available} month={month ?? now.slice(0, 7)} now={now}
+          selectMonth={value => selectMonth(value === now.slice(0, 7) ? null : value)} revision={cloudVersion}
+          active={!['money','finance','profile','income','worth','transfer','spendGroup'].includes(dialog?.type)}
+          settings={home} update={updateHome} open={openDialog} onSpend={openSpend} onSplits={showSplits}
+          onRepeat={preset => openDialog('quick', { preset })} />
+        : <>
+          <View style={styles.row}>
+            <View style={styles.flex}><Button icon="account-multiple-plus-outline" secondary title="New group" onPress={() => openDialog('group')} /></View>
+            <View style={styles.flex}><Button icon="link-variant" secondary title="Join group" onPress={() => openDialog('join')} /></View>
+          </View>
+          {session ? <CloudLedgers userId={userId} revision={cloudVersion} onCreated={onCreated} /> : <>
+            <SplitSummary balances={deviceBalances.map(item => item.balance)} />
+            <Text style={styles.section}>Groups &amp; one-offs</Text>
+            {deviceBalances.length ? deviceBalances.map(item => <SplitRow key={item.id}
+              name={item.name} detail={item.kind === 'one_off' ? 'One-off split' : item.members.length + ' members'}
+              balance={item.balance} onPress={() => setActive(item.id)} />)
+              : <Text style={styles.small}>Tap + to split a bill with people or choose a group.</Text>}
+          </>}
+          <NavRow title="Split changes" icon="history" onPress={() => openDialog('splitHistory')} />
+          <NavRow title="Payment profile" icon="account-cash-outline" onPress={paymentProfile} />
+          {!userId && available.some(item => item.kind === 'invitation') &&
+            <NavRow title="Saved invitations" icon="email-outline" onPress={() => openDialog('savedInvites')} />}
         </>}
-      </>}
-      {userId && <PendingSync userId={userId} onSynced={refreshCloud} />}
     </ScrollView>
-    {visible.length > 1 && <View style={styles.tabBar}>
-      <View style={[styles.shellWidth, styles.row]}>
-        {visible.map(label => <Pressable key={label} accessibilityRole="tab"
-          accessibilityState={{ selected: tab === label }} onPress={() => selectTab(label)}
-          style={[styles.tab, tab === label && styles.tabSelected]}>
-          <Icon name={label === 'Personal' ? 'wallet-outline' : 'account-group-outline'} size={20}
-            color={tab === label ? '#245543' : '#55635a'} />
-          <Text style={[styles.tabLabel, tab === label && styles.tabLabelSelected]}>{label}</Text>
-        </Pressable>)}
+    <View style={[styles.shellWidth, { maxWidth: 560, paddingHorizontal: 20, paddingBottom: 15, paddingTop: 6, gap: 6 }]}>
+      {created && <CreatedNotice key={created.id} created={created} masked={isHome && home.privacy}
+        onDismiss={dismissCreated} onUndone={onUndone} />}
+      <View style={styles.row}>
+        <View style={[styles.flex, { alignItems: 'flex-start' }]}>
+          {userId ? <PendingSync userId={userId} onSynced={refreshCloud} /> :
+            <View style={styles.withIcon}><Icon name="cellphone" size={16} color="#55635a" />
+              <Text style={styles.small}>On this device</Text></View>}
+        </View>
+        <FloatingAdd title={isHome || group ? 'Add expense' : 'Add split'} expanded={home.labelAdd || (!userId && !available.length)}
+          onPress={add} onLongPress={() => openDialog('actions')} />
       </View>
-    </View>}
+    </View>
+    {historyOpen && <UnifiedHistory userId={userId} items={userId ? [] : available} revision={cloudVersion}
+      visible={dialog?.type === 'history'} onSpend={openSpend}
+      onClose={() => { setHistoryOpen(false); closeDialog(); }} />}
+    {dialog?.type === 'analytics' && <Analytics userId={userId} chart={settings.chart} revision={cloudVersion}
+      initialMonth={dialog.month} deviceRows={userId ? [] : deviceSpending(available)} onSpend={openSpend} onClose={closeDialog} />}
     {dialog?.type === 'settings' && <Dialog title="Settings" onClose={closeDialog}>
       {!!settingsError && <Text accessibilityRole="alert" style={styles.error}>{settingsError}</Text>}
-      <View style={styles.row}>
-        <View style={styles.flex}>
-          <Text style={styles.label}>Require a category</Text>
-          <Text style={styles.small}>For personal and split expenses on this device.</Text>
-        </View>
-        <Switch accessibilityLabel="Require a category" value={requireCategory}
-          trackColor={{ false: '#a5b3aa', true: '#245543' }} onValueChange={next => {
-            setRequireCategory(next);
-            setSettingsError('');
-            AsyncStorage.setItem(categoryKey, String(next)).catch(issue => setSettingsError(userMessage(issue, 'settings')));
-          }} />
-      </View>
-      <Text style={styles.section}>Analytics chart</Text>
+      <NavRow title="Customize Home" icon="view-dashboard-outline" onPress={() => openDialog('customize')} />
+      <Toggle title="Require a category" description="For personal and split expenses on this device." value={requireCategory}
+        onChange={next => { setRequireCategory(next); persist(categoryKey, next); }} />
+      <Text style={styles.label}>Analytics chart</Text>
       <Chips choices={['Bar', 'Pie'].map(id => ({ id, label: id + ' chart' }))}
-        selected={[settings.chart ?? 'Bar']} onSelect={chart => updateSettings({ chart })} />
-      <Text style={styles.section}>Bottom tabs</Text>
-      <Text style={styles.small}>Choose which tabs appear on this device. Keep at least one selected.</Text>
-      <Chips choices={tabs.map(id => ({ id, label: id }))} selected={visible} onSelect={id => {
-        if (visible.length === 1 && visible.includes(id)) return;
-        updateSettings({ hidden: tabs.filter(tab => tab === id ? visible.includes(tab) : !visible.includes(tab)) });
-      }} />
+        selected={[settings.chart ?? 'Bar']} onSelect={chart => {
+          setSettings({ ...settings, chart });
+          persist(settingsKey, { ...settings, chart });
+        }} />
+      <NavRow title="Payment profile" icon="account-cash-outline" onPress={paymentProfile} />
+      <NavRow title={userId ? 'Account & sync' : 'Sign in'} icon="account-outline" onPress={() => openDialog(userId ? 'account' : 'signIn')} />
+      {userId && available.length > 0 && <NavRow title="Review device data" icon="cellphone-arrow-down" onPress={() => openDialog('imports')} />}
     </Dialog>}
-    {dialog?.type === 'menu' && <Modal transparent animationType="fade" onRequestClose={closeDialog}>
-      <View style={styles.menuBackdrop}>
-        <Pressable accessibilityLabel="Close menu" accessibilityRole="button" onPress={closeDialog} style={styles.flex} />
-        <SafeAreaView accessibilityViewIsModal style={styles.menuDrawer}>
-          <ScrollView contentContainerStyle={styles.menuContent}>
-            <View style={styles.row}><Text accessibilityRole="header" style={styles.heading}>Menu</Text>
-              <CloseButton onPress={closeDialog} /></View>
-            {session && <>
-              <MenuItem title="Add income" onPress={() => openDialog('income')} />
-              <MenuItem title="Monthly recap & budget" onPress={() => openDialog('finance')} />
-              <MenuItem title="Accounts, cards & loans" onPress={() => openDialog('money')} />
-            </>}
-            <MenuItem title="Settings" onPress={() => openDialog('settings')} />
-            {!visible.includes('Split') && <MenuItem title="Split history" onPress={() => openDialog('splitHistory')} />}
-            <MenuItem title="New group" onPress={() => openDialog('group')} />
-            <MenuItem title="Join by link or code" onPress={() => openDialog('join')} />
-            <MenuItem title="Payment profile" onPress={() => {
-              if (session) openDialog('profile');
-              else {
-                setUpiDraft(guestUpi);
-                setProfileError('');
-                openDialog('guestProfile');
-              }
-            }} />
-            {supabase && <MenuItem title="Account & sync" onPress={() => openDialog('account')} />}
-            {session && available.length > 0 && <MenuItem title="Review device data" onPress={() => openDialog('imports')} />}
-            {!session && available.some(item => item.kind === 'invitation') &&
-              <MenuItem title="Saved invitations" onPress={() => openDialog('savedInvites')} />}
-          </ScrollView>
-        </SafeAreaView>
-      </View>
-    </Modal>}
+    {dialog?.type === 'customize' && <CustomizeHome settings={home} update={updateHome} onClose={() => openDialog('settings')} />}
+    {dialog?.type === 'budget' && <BudgetForm limit={home.limit} update={updateHome} onClose={closeDialog} />}
+    {dialog?.type === 'actions' && <Dialog title="Quick actions" onClose={closeDialog}>
+      <NavRow title="Add expense" icon="plus" onPress={add} />
+      <NavRow title="Create group" icon="account-multiple-plus-outline" onPress={() => openDialog('group')} />
+      {userId && <>
+        <NavRow title="Add income" icon="cash-plus" onPress={() => openDialog('income')} />
+        <NavRow title="Record transfer" icon="swap-horizontal" onPress={() => openDialog('transfer')} />
+      </>}
+    </Dialog>}
+    {dialog?.type === 'finances' && <Dialog title="Finances" onClose={closeDialog}>
+      <NavRow title="Monthly budget" icon="bullseye-arrow" onPress={() => openDialog('budget')} />
+      <NavRow title="Splits & repayments" icon="account-group-outline" onPress={showSplits} />
+      {userId ? <>
+        <NavRow title="Monthly recap & income" icon="calendar-month-outline" onPress={() => openDialog('finance')} />
+        <NavRow title="Add income" icon="cash-plus" onPress={() => openDialog('income')} />
+        <NavRow title="Accounts, cards & loans" icon="credit-card-outline" onPress={() => openDialog('money')} />
+        <NavRow title="Net worth & investments" icon="chart-line" onPress={() => openDialog('worth')} />
+      </> : <>
+        <Text style={styles.small}>Sign in to manage income, accounts, cards, loans and investments.</Text>
+        <Button title="Sign in" onPress={() => openDialog('signIn')} />
+      </>}
+    </Dialog>}
     {dialog?.type === 'account' && <Account session={session} onClose={closeDialog} />}
-    {dialog?.type === 'money' && session && <MoneyScreen userId={userId} onClose={closeDialog} />}
-    {['finance', 'profile', 'income'].includes(dialog?.type) && session && <FinanceTools userId={userId}
-      initialTab={dialog.type === 'profile' ? 'UPI' : 'Budget'} addIncome={dialog.type === 'income'}
+    {['money','transfer'].includes(dialog?.type) && session && <MoneyScreen transfer={dialog.type === 'transfer'} userId={userId} onClose={closeDialog} />}
+    {['finance', 'profile', 'income', 'worth'].includes(dialog?.type) && session && <FinanceTools userId={userId}
+      initialTab={dialog.type === 'profile' ? 'UPI' : dialog.type === 'worth' ? 'Net worth' : 'Budget'} addIncome={dialog.type === 'income'}
       onClose={closeDialog} />}
-    {dialog?.type === 'quick' && <QuickAdd userId={userId} initialMode={dialog.mode} group={dialog.group}
-      deviceItems={userId ? [] : available} deviceGroups={deviceGroups} onClose={closeDialog} onSaved={mode => { setTab(mode); refreshCloud(); }} onLocal={saveQuickLocal} />}
+    {dialog?.type === 'quick' && <QuickAdd userId={userId} initialMode={dialog.mode} group={dialog.group} onCreated={onCreated} preset={dialog.preset}
+      deviceItems={userId ? [] : available} deviceGroups={deviceGroups} onClose={closeDialog} onSaved={mode => { setTab(mode === 'Personal' ? 'Home' : 'Split'); refreshCloud(); }} onLocal={saveQuickLocal} />}
     {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={deviceGroups} onClose={closeDialog}
       onChanged={items => { if (items) setGroups(items); else refreshCloud(); }}
       onSpend={row => setDialog({ type: 'spend', row })} />}
-    {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={closeDialog}
+    {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={returnFromSpend}
       onEdit={edit => setDialog({ type: 'editExpense', ...edit })}
-      onOpenGroup={dialog.row.groupTotal && !dialog.row.fromHistory ? undefined : () => {
+      onOpenGroup={dialog.row.groupTotal && !dialog.row.fromHistory && !historyOpen ? undefined : () => {
+        setHistoryOpen(false);
         if (userId) setDialog({ type: 'spendGroup', group: dialog.row.group });
         else { setActive(dialog.row.group.id); closeDialog(); }
       }}
@@ -788,16 +798,16 @@ function Ledger({ session, incomingInvite, clearInvite }) {
         } else {
           setGroups(await (group ? writeGuestEntry(group.id, null, original) : changeGuestPersonal(original, null)));
         }
-        closeDialog();
+        returnFromSpend();
       }} />}
-    {dialog?.type === 'spendGroup' && <CloudDetail userId={userId} group={dialog.group}
+    {dialog?.type === 'spendGroup' && <CloudDetail onCreated={onCreated} userId={userId} group={dialog.group}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
     {dialog?.type === 'editExpense' && <QuickAdd group={dialog.group} userId={userId} original={dialog.entry}
       deviceGroups={deviceGroups}
       onConvert={async (...args) => setGroups(await convertGuestExpense(...args))}
       onGuestChange={async (entry, changes) => setGroups(await (dialog.group
         ? writeGuestEntry(dialog.group.id, changes, entry) : changeGuestPersonal(entry, changes)))}
-      onClose={() => { refreshCloud(); closeDialog(); }} />}
+      onClose={() => { refreshCloud(); returnFromSpend(); }} />}
     {dialog?.type === 'imports' && session && <GuestImports items={available} user={session.user}
       onSaved={next=>{setGroups(next);setCloudVersion(n=>n+1);}} onClose={()=>setDialog(null)} />}
     {dialog?.type === 'savedInvites' && <Dialog title="Saved invitations" onClose={closeDialog}>

@@ -2,9 +2,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clientForAccount } from './supabaseClient';
 import { savePersonalExpense, saveGroupExpense } from './ledgerStore';
 import { parseMoney } from './ledger';
+import { expenseReceipt } from './expenseUndo';
 
 const prefix = owner => 'split-dog-pending-v1:' + owner + ':';
 const flights = new Map();
+const listeners = new Set();
+export function watchPendingExpenses(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 export async function pendingExpenses(owner) {
   return (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(prefix(owner)));
 }
@@ -13,17 +20,18 @@ async function submit(owner, job) {
   const client = await clientForAccount(owner);
   const {entry,details,groupId,members,self}=job;
   if(job.mode==='Personal') {
-    await savePersonalExpense(client,owner,{...entry,...details});
-    return;
+    return savePersonalExpense(client,owner,{...entry,...details});
   }
+  let saved;
   if(members) {
-    const {error}=await client.rpc('create_quick_split',{p_group_id:groupId,p_expense_id:entry.id,p_self_member_id:self,
+    const {data,error}=await client.rpc('create_quick_split',{p_group_id:groupId,p_expense_id:entry.id,p_self_member_id:self,
       p_members:members.map(m=>({id:m.id,display_name:m.name})),p_payer_id:entry.payer,p_description:entry.description,
       p_amount_paise:entry.amount,p_split_method:entry.mode.toLowerCase(),p_spent_on:entry.spentOn,
       p_shares:entry.shares.map(s=>({member_id:s.member,amount_paise:s.amount,
         percentage_basis_points:entry.mode==='Percent'?parseMoney(entry.values[s.member]):null}))});
     if(error)throw error;
-  } else await saveGroupExpense(client,groupId,entry);
+    saved = data;
+  } else saved = await saveGroupExpense(client,groupId,entry);
   if(Object.values(details).some(Boolean)) {
     const {error}=await client.from('shared_expense_notes').upsert({owner_id:owner,group_id:groupId,expense_id:entry.id,
       category:details.category,payment_medium:details.paymentMedium,mood:details.mood});
@@ -33,26 +41,47 @@ async function submit(owner, job) {
     const {error}=await client.from('split_funding').upsert({owner_id:owner,group_id:groupId,expense_id:entry.id,account_id:job.accountId},{ignoreDuplicates:true});
     if(error)throw error;
   }
+  return saved;
+}
+
+async function drain(owner) {
+  let firstError;
+  const receipts = new Map();
+  for (const key of await pendingExpenses(owner)) {
+    try {
+      const raw = await AsyncStorage.getItem(key);
+      if (!raw) continue;
+      const saved = await submit(owner, JSON.parse(raw));
+      await AsyncStorage.removeItem(key);
+      receipts.set(key, saved);
+    } catch (error) { firstError ??= error; }
+  }
+  return { receipts, firstError };
+}
+
+async function flush(owner) {
+  if (flights.has(owner)) return flights.get(owner);
+  // Serialize tabs too, so an in-flight duplicate cannot reinstate an undone row.
+  const work = globalThis.navigator?.locks
+    ? navigator.locks.request(prefix(owner), () => drain(owner))
+    : drain(owner);
+  flights.set(owner, work);
+  try { return await work; } finally { flights.delete(owner); }
 }
 
 export async function flushExpenses(owner) {
-  if(flights.has(owner)) return flights.get(owner);
-  const work=(async()=>{
-    let firstError;
-    for(const key of await pendingExpenses(owner)){
-      const raw=await AsyncStorage.getItem(key);
-      if(!raw)continue;
-      try {
-        await submit(owner,JSON.parse(raw));
-        await AsyncStorage.removeItem(key);
-      } catch (error) { firstError ??= error; }
-    }
-    if (firstError) throw firstError;
-  })();
-  flights.set(owner,work);
-  try {await work;} finally {flights.delete(owner);}
+  const { firstError } = await flush(owner);
+  if (firstError) throw firstError;
 }
-export async function enqueueExpense(owner,job) {
-  await AsyncStorage.setItem(prefix(owner)+job.entry.id,JSON.stringify(job));
-  try {await flushExpenses(owner);} catch { /* Retain the write for the account sync control. */ }
+
+export async function enqueueExpense(owner, job) {
+  const key = prefix(owner) + job.entry.id;
+  await AsyncStorage.setItem(key, JSON.stringify(job));
+  let saved;
+  try {
+    const { receipts } = await flush(owner);
+    saved = receipts.get(key);
+  } catch { /* Retain the write for the account sync control. */ }
+  for (const listener of listeners) listener(owner);
+  return expenseReceipt(owner, job, saved, () => AsyncStorage.getItem(key), clientForAccount);
 }

@@ -33,7 +33,7 @@ function RecentSpends({ userId, items, onPick, compact }) {
   </View>;
 }
 
-function DatePicker({ date, onPick }) {
+export function DatePicker({ date, onPick }) {
   const [month, setMonth] = useState(() => periodRange('Monthly', date));
   const now = today();
   const yesterday = adjacentPeriod(periodRange('Daily', now), -1).start;

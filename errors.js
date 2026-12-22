@@ -60,7 +60,7 @@ export function userMessage(issue, action = 'save') {
   const status = Number(issue?.status);
   const message = typeof issue === 'string' ? issue : String(issue?.message ?? '');
   if (action === 'undo' && /expense changed|most recent history entry|40001/i.test(message + ' ' + code))
-    return 'A newer change is available. Reopen Split history and undo the latest change.';
+    return 'A newer change is available. Reopen Split changes and undo the latest change.';
   if (action === 'undo' && code === '21000')
     return 'More than one person has the same name. Check the original participants before restoring this split.';
   const reason = reasons.find(([pattern]) => pattern.test(message));

@@ -8,7 +8,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "test": "node --test ledger.test.mjs"
+    "test": "node --test *.test.mjs"
   },
   "dependencies": {
     "@expo/vector-icons": "15.1.1",

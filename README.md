@@ -13,9 +13,31 @@ npm start
 
 Open the Expo project on Android or iPhone using a compatible Expo client or development build. Use `npm run android` with an Android emulator and `npm run ios` with an iOS Simulator on macOS. Use `npm run web` for a browser preview.
 
+## Home
+
+Home opens on the current month. Use the arrows or swipe the total to change
+months. Tap the total to open that month's analytics. Spending includes personal
+expenses, your share of splits and applicable loan charges. Split balances and
+recent spending show the latest activity across months.
+
+- **History** combines personal expenses, shared bills and repayments. Search
+  by description, category, person, group or exact amount. Filter by type,
+  dates, category or a linked payment account. **Splits → Split changes**
+  keeps the group change log and its Undo actions.
+- **Finances → Monthly budget** sets an optional target for each month. It
+  doesn't change account balances. Recurring suggestions open an editable
+  draft and only create a spend when you save it.
+- The eye icon masks amounts on Home. **Settings → Customize Home** controls
+  which sections appear, their order and the label on the **+** button.
+  These preferences and the budget target are stored on this device,
+  separately for each account and guest mode.
+- The account icon opens sign-in or account and sync settings. Without a
+  Supabase configuration the app runs in guest mode.
+
 ## Add a spend
 
-Open **Add expense** and enter an amount and a description. Tap a recent
+Tap **+** in the bottom-right corner and enter an amount and a description.
+Hold **+** for other actions, including creating a group. Tap a recent
 personal spend to reuse its description, amount and category. You can edit
 all three before saving. The calendar starts on **Today** for new spends.
 Tap it to choose **Yesterday** or another date. **More** holds private details
@@ -24,14 +46,18 @@ and payment accounts when available.
 In **Split**, choose people or an existing group. Tap the payer or split
 summary to change who paid, who shares the expense and how to divide it.
 
-Categories are optional by default. Turn on **Menu → Settings → Require a
+After saving, use **Undo** to remove the new expense. Pending cloud saves
+stay on this device for retry and skip the Undo shortcut. Tap the
+sync status to retry.
+
+Categories are optional by default. Turn on **Settings → Require a
 category** to require one when adding or editing personal and split expenses.
 The preference is stored separately for each account and guest mode on this
 device. Existing expenses are unchanged until edited.
 
 ## Try the ledger
 
-1. Create a group with Ananya, Ravi, and Meera.
+1. Open **Splits → New group** and add Ananya, Ravi, and Meera.
 2. Add a ₹1,200 expense paid by Ananya and split it equally.
 3. Add a ₹600 expense paid by Ravi and split it equally.
 4. Record ₹250 of Meera's suggested ₹600 repayment to Ananya. The remaining suggestion should be ₹350.
@@ -45,7 +71,7 @@ Repayments record payments made outside the app. To share a synced split, its cr
 
 1. Set `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in the gitignored `.env` file. Use the Project URL and the `sb_publishable_` key from the Supabase Connect panel.
 2. In that project's SQL Editor, apply the files in [supabase/migrations](supabase/migrations) once each, in filename order. For an existing installation, start with the first unapplied migration.
-3. Restart Expo after editing `.env`. On the home screen, select **Connection status → Check connection**. A successful check displays **Database connected**.
+3. Restart Expo after editing `.env`. Once signed in, open the account icon and select **Connection status → Check connection**. A successful check displays **Connected to Split Dog**.
 
 The connection check tests the base status function. Each feature requires its corresponding migration.
 
@@ -65,19 +91,19 @@ The connection check tests the base status function. Each feature requires its c
 ## Guest data and account ownership
 
 Guests can record personal expenses, create groups and splits, and save invitation
-links or codes on the current browser or device. Sign in, choose **Review guest data
-on this device**, check the destination email, and import the items you want.
+links or codes on the current browser or device. Sign in, choose **Settings →
+Review device data**, check the destination email, and import the items you want.
 For older ledgers, select the participant who represents you. Each import is
 reserved for that account and removed from guest storage after the server confirms
 it. Retrying an interrupted import uses the same identifiers. Clearing browser
 site data or uninstalling the app before import can erase the only copy.
 
-**Personal expenses** reads the signed-in owner's purchases. **Synced splits**
-reads groups through the account's linked memberships. Google supplies the
+Personal expenses are private to their owner. **Splits** shows the groups
+linked to the signed-in account. Google supplies the
 display name stored on each linked member. Supabase's user UUID identifies the
 account across devices. To invite someone, choose their existing participant in
 the synced group and copy its invitation link or code. The recipient selects
-**Join by link or code** and accepts while signed in. Their existing shares and
+**Splits → Join group** and accepts while signed in. Their existing shares and
 repayments stay attached to that participant. A signed-out recipient can save
 the invite and accept it from the guest review after signing in.
 
@@ -88,7 +114,7 @@ and records completed claims so retries are safe.
 ## Money accounts
 
 Apply the SQL files under `supabase/migrations` in filename order, once each.
-Sign in, open **Money**, then use **Add account** to enter cash, bank, or card
+Sign in, open **Finances → Accounts, cards & loans**, then use **Add account** to enter cash, bank, or card
 balances as of the start of tracking. Enter card debt as a positive opening
 amount. Record subsequent purchases with **Add personal purchase**. Selecting
 **Untracked** still includes the purchase in monthly spending.

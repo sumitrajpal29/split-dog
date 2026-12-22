@@ -1,6 +1,6 @@
 import { UserError, userMessage } from './errors.js';
 import { deviceHistory } from './history';
-import { undoGuestHistory } from './guestStore';
+import { changeGuestPersonal, undoGuestHistory, writeGuestEntry } from './guestStore';
 import { ExpenseDays } from './ExpenseDays';
 import { deviceDate, groupActivity } from './spending';
 import { categoryLabel } from './categories';
@@ -9,12 +9,12 @@ import { validateSpend } from './spendEntry';
 import { RequireCategory, rememberCategory } from './CategoryField';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Clipboard, Keyboard, Pressable, Text, View } from 'react-native';
-import { enqueueExpense, flushExpenses, pendingExpenses } from './expenseQueue';
+import { enqueueExpense, flushExpenses, pendingExpenses, watchPendingExpenses } from './expenseQueue';
 import { supabase } from './supabaseClient';
 import { invitationLink } from './invitations';
 import { parseMoney, splitAmount, suggestPayments } from './ledger';
 import { convertPurchase, splitForEdit, savePrivateDetails, deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
-import { IconButton, money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
+import { Icon, IconButton, money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
 async function request(query) {
   const { data, error } = await query;
@@ -75,14 +75,17 @@ function useChoices(userId, kind) {
   return [items, retry];
 }
 
-export function QuickAdd({ userId, group, original, onConvert, onGuestChange, personalOnly,
+export function QuickAdd({ userId, group, original, onConvert, onGuestChange, personalOnly, onCreated, preset,
   initialMode = 'Personal', deviceGroups = [], deviceItems = [], onLocal, onSaved, onClose }) {
   const requireCategory = React.useContext(RequireCategory);
   const [mode, setMode] = useState(group ? 'Split' : initialMode);
   const converting = !!original && !group && mode === 'Split';
   const [confirming, setConfirming] = useState(false);
-  const [description, setDescription] = useState(original?.description??'');
-  const [amount, setAmount] = useState(original?((original.amount_paise ?? original.amount)/100).toFixed(2):'');
+  const [description, setDescription] = useState(original?.description ?? preset?.description ?? '');
+  const [amount, setAmount] = useState(() => {
+    if (original) return ((original.amount_paise ?? original.amount) / 100).toFixed(2);
+    return preset?.amount ? (preset.amount / 100).toFixed(2).replace(/\.00$/, '') : '';
+  });
   const [date,setDate] = useState(() => original?.spent_on ?? original?.spentOn ?? (deviceDate(original?.createdAt) || today()));
   const [names,setNames] = useState('');
   const [method,setMethod] = useState(original?.mode ?? (original?.split_method?({equal:'Equal',percent:'Percent',exact:'Exact'})[original.split_method]:'Equal'));
@@ -99,7 +102,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   const [payer,setPayer] = useState(original?.payer_id ?? original?.payer ?? null);
   const note = group && userId ? original?.shared_expense_notes?.[0] : original;
   const [tags,setTags] = useState({
-    category: note?.category ?? '', mood: note?.mood ?? '',
+    category: (original ? note?.category : preset?.category) ?? '', mood: note?.mood ?? '',
     paymentMedium: note?.payment_medium ?? note?.paymentMedium ?? '',
   });
   const sharedFields = JSON.stringify([description, amount, date, payer, method, included, values]);
@@ -148,8 +151,16 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
         onClose();
         return;
       }
-      if (!userId) { await onLocal({...entry,...details,kind:'personal'}); void rememberCategory(null, details.category); return; }
-      await enqueueExpense(userId,{mode,entry,details});
+      if (!userId) {
+        const saved = { ...entry, ...details, kind: 'personal', createdAt: Date.now() };
+        await onLocal(saved);
+        onCreated?.({ id: entry.id, description: entry.description, amount: total,
+          undo: () => changeGuestPersonal(saved, null) });
+        void rememberCategory(null, details.category);
+        return;
+      }
+      const created = await enqueueExpense(userId, { mode, entry, details });
+      onCreated?.(created);
     } else {
       // A private-only edit must never rebalance a split or write group history.
       if (userId && group && original && sharedFields === initialFields.current) {
@@ -182,8 +193,13 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
         if (original) {
           await onGuestChange(original, { ...original, ...entry });
           onClose();
-        } else if (selectedGroup) await onLocal(entry, selectedGroup.id);
-        else await onLocal(ledger);
+        } else {
+          const groupId = selectedGroup?.id ?? ledger.id;
+          if (selectedGroup) await onLocal(entry, groupId);
+          else await onLocal(ledger);
+          onCreated?.({ id: entry.id, description: entry.description, amount: total,
+            undo: () => writeGuestEntry(groupId, null, entry) });
+        }
         void rememberCategory(null, details.category);
         return;
       }
@@ -197,8 +213,9 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
         onClose();
         return;
       }
-      await enqueueExpense(userId,{mode:'Split',entry,details,groupId:selectedGroup?.id??groupId,
+      const created = await enqueueExpense(userId,{mode:'Split',entry,details,groupId:selectedGroup?.id??groupId,
         members:selectedGroup?null:members,self,accountId:paidBy===self?account:null});
+      onCreated?.(created);
     }
     void rememberCategory(userId, details.category);
     onSaved?.(mode);
@@ -331,7 +348,7 @@ export function SplitRow({ name, detail, balance, onPress }) {
   </Pressable>;
 }
 
-export function CloudLedgers({ userId, revision, onAdd }) {
+export function CloudLedgers({ userId, revision, onCreated }) {
   const [groups, setGroups] = useState(null);
   const [group, setGroup] = useState(null);
   const [error, setError] = useState('');
@@ -372,7 +389,6 @@ export function CloudLedgers({ userId, revision, onAdd }) {
   const balances = groups?.every(row => row.balance != null) ? groups.map(row => row.balance) : undefined;
   return <>
     <SplitSummary balances={balances} />
-    <Button icon="plus" title="Add split" onPress={onAdd} />
     <Text style={styles.section}>Groups &amp; one-offs</Text>
     {!!error && <><Text accessibilityRole="alert" style={styles.error}>{error}</Text>
       <Button title="Retry" secondary onPress={() => setRetry(n => n + 1)} /></>}
@@ -382,11 +398,39 @@ export function CloudLedgers({ userId, revision, onAdd }) {
       detail={row.kind === 'one_off' ? 'One-off split' : row.group_members.length + ' members'}
       onPress={() => setGroup({ id: row.id, name: row.name, creator: row.created_by,
         members: row.group_members.map(member => ({ ...member, name: member.display_name })) })} />)}
-    {group && <CloudDetail userId={userId} group={group} onClose={() => setGroup(null)} />}
+    {group && <CloudDetail userId={userId} group={group} onClose={() => setGroup(null)} onCreated={onCreated} />}
   </>;
 }
 
-export function CloudDetail({ userId,group: initialGroup,onClose }) {
+export function CreatedNotice({ created, onDismiss, onUndone, masked = false }) {
+  const { busy, error, run } = useSave();
+  const dismiss = useRef(onDismiss);
+  useEffect(() => { dismiss.current = onDismiss; }, [onDismiss]);
+  useEffect(() => {
+    if (busy || error) return;
+    const timer = setTimeout(() => dismiss.current(), 6000);
+    return () => clearTimeout(timer);
+  }, [created, busy, error]);
+  return <View style={styles.summary}>
+    <View style={styles.row}>
+      <View style={styles.flex} accessibilityLiveRegion="polite">
+        <Text numberOfLines={1} style={styles.label}>{created.description} · {masked ? '••••' : money(created.amount)}</Text>
+        <Text style={styles.small}>{created.pending ? 'Saved on device · Sync pending' : 'Expense added'}</Text>
+      </View>
+      {error ? <Button secondary title="Dismiss" onPress={onDismiss} />
+        : !!created.undo && <Button secondary title={busy ? 'Undoing…' : 'Undo'} disabled={busy}
+          onPress={() => run(async () => {
+            const items = await created.undo();
+            onDismiss();
+            onUndone?.(items);
+          }, 'undo')} />}
+    </View>
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+  </View>;
+}
+
+export function CloudDetail({ userId, group: initialGroup, onClose, onCreated }) {
+  const [created, setCreated] = useState(null);
   const [group,setGroup]=useState(initialGroup);
   const [data,setData]=useState(null);
   const [revision,setRevision]=useState(0);
@@ -418,7 +462,11 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
   },[group.id,revision,pages]);
   const refresh=()=>{setAdd(false);setPay(null);setRevision(n=>n+1);};
   const member=id=>group.members.find(m=>m.id===id)?.name;
-  if(add) return <QuickAdd original={add===true?null:add} userId={userId} group={group} onClose={refresh} />;
+  if(add) return <QuickAdd original={add===true?null:add} userId={userId} group={group} onClose={refresh}
+    onCreated={notice => {
+      setCreated(notice);
+      onCreated?.({ ...notice, inGroupDialog: true });
+    }} />;
   if (selected) return <SpendingActions userId={userId} row={selected} onClose={() => setSelected(null)}
     onEdit={edit => { setSelected(null); setGroup(edit.group); setAdd(edit.entry); }}
     onDelete={async () => {
@@ -428,7 +476,8 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
     }} />;
   if(pay) return <Settlement userId={userId} group={group} payment={pay} onClose={refresh} />;
   return <Dialog title={group.name} onClose={onClose}>
-    <Button icon="plus" title="Add expense" onPress={()=>setAdd(true)} />
+    {created && <CreatedNotice created={created} onDismiss={() => setCreated(null)} onUndone={refresh} />}
+    <Button icon="plus" title="Add expense" onPress={() => { setCreated(null); setAdd(true); }} />
     {group.creator===userId && group.members.some(m=>!m.user_id) && <Button secondary title="Invite a participant" onPress={()=>setShowInvites(!showInvites)} />}
     {showInvites && <><Text style={styles.small}>Choose who will receive this single-use code. Send it privately. It expires in 24 hours.</Text>
       {group.members.filter(m=>!m.user_id).map(m=><Button key={m.id} secondary title={'Invite '+m.name} onPress={async()=>{try{setInvite(await request(supabase.rpc('invite_split_member',{p_group:group.id,p_member:m.id})));}catch(e){setLoadError(userMessage(e, 'invite'));}}} />)}
@@ -438,10 +487,10 @@ export function CloudDetail({ userId,group: initialGroup,onClose }) {
     {data && <>
       {data.balances.map(b=><Text key={b.member_id} style={styles.body}>{member(b.member_id)} · {b.balance_paise<0?'owes':'gets'} {money(Math.abs(b.balance_paise))}</Text>)}
       {suggestPayments(Object.fromEntries(data.balances.map(b=>[b.member_id,Number(b.balance_paise)]))).map(p=><Button key={p.from+p.to}
-        title={member(p.from)+' → '+member(p.to)+' · '+money(p.amount)} onPress={()=>setPay(p)} />)}
+        title={member(p.from)+' → '+member(p.to)+' · '+money(p.amount)} onPress={() => { setCreated(null); setPay(p); }} />)}
       <Text style={styles.section}>Activity</Text>
       <ExpenseDays rows={groupActivity(group, [...data.expenses.all, ...data.payments.all]
-        .sort((a, b) => b.created_at.localeCompare(a.created_at)), member)} onSpend={setSelected} />
+        .sort((a, b) => b.created_at.localeCompare(a.created_at)), member)} onSpend={row => { setCreated(null); setSelected(row); }} />
       {(data.expenses.more || data.payments.more) && <Button title="Older activity" secondary onPress={()=>setPages(n=>n+1)} />}
     </>}
   </Dialog>;
@@ -500,19 +549,31 @@ function Settlement({ userId,group,payment,onClose }) {
   </Dialog>;
 }
 
-export function PendingSync({userId,onSynced}) {
-  const [count,setCount]=useState(0);
+export function PendingSync({ userId, onSynced }) {
+  const [count,setCount]=useState(null);
+  const [syncing, setSyncing] = useState(false);
   const [message,setMessage]=useState('');
   const [revision,setRevision]=useState(0);
   useEffect(()=>{
     let active=true,running=false;
-    async function check(){
-      if(running)return;
-      running=true;
+    async function check(retry = true) {
+      if (running) return;
+      running = true;
       try {
-        const keys=await pendingExpenses(userId);
-        if (active) { setCount(keys.length); if (!keys.length) setMessage(''); }
-        if(keys.length){await flushExpenses(userId);if(active){setCount((await pendingExpenses(userId)).length);setMessage('');onSynced?.();}}
+        const keys = await pendingExpenses(userId);
+        if (!active) return;
+        setCount(keys.length);
+        if (!keys.length) setMessage('');
+        if (retry && keys.length) {
+          setSyncing(true);
+          await flushExpenses(userId);
+          const remaining = await pendingExpenses(userId);
+          if (active) {
+            setCount(remaining.length);
+            setMessage('');
+            onSynced?.();
+          }
+        }
       } catch (issue) {
         const remaining = await pendingExpenses(userId).catch(() => null);
         if (active) {
@@ -521,17 +582,22 @@ export function PendingSync({userId,onSynced}) {
             : remaining.length ? userMessage(issue, 'sync') : '');
         }
       }
-      finally{running=false;}
+      finally { running = false; if (active) setSyncing(false); }
     }
-    void check();const timer=setInterval(check,15000);
-    return()=>{active=false;clearInterval(timer);};
-  },[userId,revision,onSynced]);
-  return count || message ? <View style={styles.card}>
-    {count > 0 && <>
-      <Text style={styles.label}>{count} pending expense{count === 1 ? '' : 's'}</Text>
-      <Text style={styles.small}>Saved on this device. Sync will retry automatically. No need to enter these expenses again.</Text>
-    </>}
-    {!!message&&<Text style={styles.small}>{message}</Text>}<Button title="Retry sync" secondary onPress={()=>setRevision(n=>n+1)}/></View> : null;
+    void check();
+    const timer = setInterval(check, 15000);
+    const stop = watchPendingExpenses(owner => { if (owner === userId) void check(false); });
+    return () => { active = false; clearInterval(timer); stop(); };
+  }, [userId, revision, onSynced]);
+  const status = message ? 'Retry sync' : count === null ? 'Checking…'
+    : syncing ? 'Syncing…' : count ? count + ' pending' : 'Synced';
+  return <Pressable accessibilityRole="button" disabled={syncing}
+    accessibilityLabel={status + (message ? '. ' + message : '. Refresh')}
+    onPress={() => { setRevision(n => n + 1); if (count === 0 && !message) onSynced?.(); }}
+    style={({ pressed }) => [styles.withIcon, { minHeight: 44, alignItems: 'center' }, pressed && styles.pressed]}>
+    <Icon name={message ? 'cloud-alert-outline' : count === 0 ? 'cloud-check-outline' : 'sync'} size={16} />
+    <Text style={message ? styles.error : styles.small}>{status}</Text>
+  </Pressable>;
 }
 
 export function DeleteExpense({ entry, shared, onDelete, operation, children }) {
@@ -599,7 +665,7 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
       const last = userId ? await request(supabase.from('split_history').select('*,groups(name)')
         .eq('group_id', event.group_id).eq('expense_id', event.expense_id).order('id',{ascending:false}).limit(1).maybeSingle())
         : rows.find(h => h.group_id === event.group_id && h.expense_id === event.expense_id);
-      if (last?.action === 'restored') throw new UserError('This purchase has returned to its owner’s Personal tab.');
+      if (last?.action === 'restored') throw new UserError('This purchase has returned to its owner’s personal expenses.');
       if (last?.action === 'deleted') return setConfirm(last);
       throw new UserError('This expense is no longer available.');
     }
@@ -633,7 +699,7 @@ export function SplitHistory({ userId, groups, onClose, onChanged, onSpend }) {
     <Button title="Cancel" secondary disabled={busy} onPress={dismiss} />
   </Dialog>;
   const seen = new Set();
-  return <Dialog title="Split history" onClose={onClose}>
+  return <Dialog title="Split changes" onClose={onClose}>
     {!!notice && <Text accessibilityLiveRegion="polite" style={styles.body}>{notice}</Text>}
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     {rows.map(event => {

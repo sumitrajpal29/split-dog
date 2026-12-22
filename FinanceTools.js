@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Clipboard, Text, View } from 'react-native';
 import { supabase } from './supabaseClient';
 import { parseMoney } from './ledger';
+import { categoryLabel } from './categories';
 import { readMonthlyRecap, watchLedger } from './ledgerStore';
 import { money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
@@ -78,7 +79,7 @@ export function FinanceTools({userId,accounts,onClose,initialTab = 'Budget',addI
       <Text style={styles.body}>Opening {money(Number(data.recap.opening_paise))} · Income {money(Number(data.recap.income_paise))} · Spending {money(Number(data.recap.spending_paise))}</Text>
       <Button title="Add income" onPress={()=>setForm({action:'Income'})}/>
       <Button title="Adjust opening balance" secondary onPress={()=>setForm({action:'Opening',initial:data.recap.opening_paise})}/>
-      {data.recap.categories.map(c=><Text key={c.category??'-'} style={styles.body}>{c.category??'Uncategorized'} · {money(Number(c.amount_paise))} · {c.split_count} splits</Text>)}
+      {data.recap.categories.map(c=><Text key={c.category??'-'} style={styles.body}>{categoryLabel(c.category)} · {money(Number(c.amount_paise))} · {c.split_count} splits</Text>)}
       {data.income.map(i=><Text key={i.id} style={styles.small}>{i.received_on} · {i.description} · {money(i.amount_paise)}</Text>)}
     </>}
     {data?.worth&&tab==='Net worth'&&<>

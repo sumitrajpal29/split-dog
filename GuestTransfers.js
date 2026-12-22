@@ -4,6 +4,7 @@ import { Text, View } from 'react-native';
 import { clientForAccount } from './supabaseClient';
 import { addGuestItem, importGuestItem } from './guestStore';
 import { inviteCode } from './invitations';
+import { personKey } from './splitDirectory';
 import { savePersonalExpense } from './ledgerStore';
 import { Button, Chips, Dialog, Field, money, styles } from './ui';
 
@@ -52,8 +53,10 @@ function ImportItem({ item, user, onSaved }) {
       const client = await clientForAccount(user.id);
       const remaining = await importGuestItem(item.id, user.id, self, async record => {
         if (record.kind === 'invitation') return acceptInvite(client, record.id);
-        if (record.kind === 'personal') return savePersonalExpense(client, user.id, record);
-        const { error: issue } = await client.rpc('claim_guest_group', { p_ledger: record, p_self: record.claimSelf });
+        if (record.kind === 'personal') return savePersonalExpense(client, user.id, { ...record, accountId: null });
+        const members = record.members.map(m => ({ ...m, personId: personKey(record, m) }));
+        const entries = record.entries.map(({ accountId, ...entry }) => entry);
+        const { error: issue } = await client.rpc('save_split_ledger', { p_ledger: { ...record, members, entries }, p_self: record.claimSelf, p_import: true });
         if (issue) throw issue;
       });
       onSaved(remaining);
@@ -74,7 +77,7 @@ function ImportItem({ item, user, onSaved }) {
 
 export function GuestImports({ items, user, onSaved, onClose }) {
   return <Dialog title="Review guest data" onClose={onClose}>
-    <Text style={styles.body}>Choose what to add to {user.email}. Each completed import moves from this device to your account.</Text>
+    <Text style={styles.body}>Choose what to add to {user.email}. Each completed import moves from this device to your account. Device payment options stay here. Link a synced account after import.</Text>
     {items.length ? items.map(item => <ImportItem key={item.id} item={item} user={user} onSaved={onSaved} />)
       : <Text style={styles.body}>All selected data is saved.</Text>}
   </Dialog>;

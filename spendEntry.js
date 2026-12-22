@@ -26,7 +26,7 @@ export function amountKey(value, key) {
 // Only copy the fields shown in quick entry, never funding or private notes.
 export function recentSpends(items, owner) {
   const rows = owner ? items : items.filter(row => row.kind === 'personal' && !row.claimedBy)
-    .reverse().sort((a, b) => (b.spentOn || '').localeCompare(a.spentOn || ''));
+    .reverse().sort((a, b) => +new Date(b.createdAt ?? b.spentOn ?? 0) - +new Date(a.createdAt ?? a.spentOn ?? 0));
   const result = [];
   const seen = new Set();
   for (const row of rows) {
@@ -37,7 +37,7 @@ export function recentSpends(items, owner) {
     if (seen.has(key)) continue;
     seen.add(key);
     result.push({ description, amount, category: row.category ?? '' });
-    if (result.length === 3) break;
+    if (result.length === 30) break;
   }
   return result;
 }

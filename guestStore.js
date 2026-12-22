@@ -1,3 +1,4 @@
+import { finishImport } from './splitDirectory.js';
 import { UserError } from './errors.js';
 import { logChange, convertGuestPurchase, undoDeviceHistory } from './history.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -53,7 +54,7 @@ export async function importGuestItem(id, owner, self, upload) {
   // Undo snapshots can include deleted device entries and private details.
   const { history, ...record } = items.find(i => i.id === id);
   await upload(record);
-  return change(rows => rows.filter(i => !(i.id === id && i.claimedBy === owner)));
+  return change(rows => finishImport(rows, id, owner));
 }
 
 export function undoGuestHistory(event, newId) {
@@ -69,5 +70,17 @@ export function changeGuestPersonal(original, replacement) {
     const item = items.find(i => i.kind === 'personal' && i.id === original.id && !i.claimedBy);
     if (!item || JSON.stringify(item) !== JSON.stringify(original)) throw new UserError('Expense changed. Refresh and try again.');
     return replacement ? items.map(i => i === item ? { ...item, ...replacement } : i) : items.filter(i => i !== item);
+  });
+}
+
+export function saveGuestRecords(records) {
+  return change(items => [...items, ...records.filter(row => !items.some(i => i.id === row.id))]);
+}
+
+export function renameGuestGroup(group, name) {
+  return change(items => {
+    const live = items.find(i => i.id === group.id && i.members && !i.claimedBy && i.kind !== 'one_off');
+    if (!live || live.name !== group.name) throw new UserError('The group changed. Reopen it and try again.');
+    return items.map(item => item === live ? { ...item, name } : item);
   });
 }

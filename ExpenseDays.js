@@ -17,7 +17,7 @@ export function ExpenseDays({ rows, onSpend }) {
           <Text style={styles.label}>{row.description}</Text>
           {!!row.subtitle && <Text style={styles.small}>{row.subtitle}</Text>}
           {!row.repayment && <View style={[styles.wrap, { marginTop: 5 }]}>
-            {row.shared && <Text style={[styles.small, tag, { backgroundColor: '#d9f3e8' }]}>{row.group.name}</Text>}
+            {row.shared && <Text style={[styles.small, tag, { backgroundColor: '#d9f3e8' }]}>{row.group.kind === 'one_off' ? 'Direct split' : row.group.name}</Text>}
             <Text style={[styles.small, tag]}>{categoryLabel(row.category)}</Text>
           </View>}
         </View>

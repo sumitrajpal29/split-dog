@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMoney, splitAmount, balancesFor, suggestPayments } from './ledger.js';
+import { parseMoney, previewSplit, splitAmount, balancesFor, suggestPayments } from './ledger.js';
 
 test('parses decimal amounts without floating-point rounding', () => {
   assert.equal(parseMoney('12.30'), 1230);
@@ -15,6 +15,35 @@ test('equal, exact, and percentage shares preserve the total', () => {
   assert.throws(() => splitAmount(100, 'Exact', ['a'], { a: '2' }));
 });
 
+test('split confirmation requires every selected share, even when the others add up', () => {
+  for (const method of ['Exact', 'Percent']) {
+    const ids = ['a', 'b'];
+    for (const b of [undefined, '', '   ', 'abc', '-1', '0.001']) {
+      const values = { a: '100', b };
+      assert.ok(previewSplit(10000, method, ids, values).error);
+      assert.throws(() => splitAmount(10000, method, ids, values));
+    }
+    const parts = { a: '100', b: '0', excluded: '' };
+    assert.deepEqual(previewSplit(10000, method, ids, parts).shares.map(s => s.amount), [10000, 0]);
+    assert.ok(previewSplit(10000, method, [], {}).error);
+  }
+});
+
+test('split confirmation checks exact paise and percentage points against the right total', () => {
+  const ids = ['a', 'b'];
+  const parts = { a: '33.33', b: '66.67' };
+  assert.equal(previewSplit(10001, 'Exact', ids, parts).difference, 1);
+  assert.equal(previewSplit(9999, 'Exact', ids, parts).difference, -1);
+  assert.equal(previewSplit(9999, 'Percent', ids, { ...parts, b: '66.68' }).difference, -1);
+  assert.equal(previewSplit(9999, 'Percent', ids, { ...parts, b: '66.66' }).difference, 1);
+  assert.deepEqual(previewSplit(9999, 'Percent', ids, parts).shares, splitAmount(9999, 'Percent', ids, parts));
+  assert.ok(previewSplit(NaN, 'Exact', ids, parts).error);
+  for (const method of ['Percent', 'Equal']) {
+    assert.equal(previewSplit(NaN, method, ids, parts).error, undefined);
+    assert.throws(() => splitAmount(NaN, method, ids, parts));
+  }
+});
+
 test('netted suggestions account for partial repayments', () => {
   const group = { members: ['a', 'b', 'c'].map(id => ({ id })), entries: [
     { kind: 'expense', amount: 120000, payer: 'a', shares: splitAmount(120000, 'Equal', ['a', 'b', 'c'], {}) },
@@ -25,7 +54,15 @@ test('netted suggestions account for partial repayments', () => {
   assert.deepEqual(suggestPayments(balancesFor(group)), [{ from: 'c', to: 'a', amount: 35000 }]);
 });
 
-import { deviceCategories, suggestions } from './categories.js';
+import { categoryKey, categoryLabel, deviceCategories, suggestions } from './categories.js';
+
+test('missing categories display as Others without assigning a category', () => {
+  for (const value of [undefined, null, '', '  ']) {
+    assert.equal(categoryLabel(value), 'Others');
+    assert.equal(categoryKey(value), null);
+  }
+  assert.equal(categoryLabel('eating_out'), 'Eating out');
+});
 
 test('category chart groups personal spending and own shares once, including missing tags', () => {
   const day = '2026-06-02';
@@ -324,7 +361,7 @@ test('quick entry always requires description and amount, but only requires a ca
   assert.equal(new Set([undefined, 'account-a', 'account-b'].map(categorySettingKey)).size, 3);
 });
 
-test('recent shortcuts select three distinct local purchases without copying dates or private notes', () => {
+test('recent shortcuts include older distinct purchases without copying dates or private notes', () => {
   const spend = { kind: 'personal', spentOn: '2026-04-10', amount: 2100, mood: 'happy', accountId: 'a' };
   const items = [
     { ...spend, description: 'Tea' }, { ...spend, description: 'Train' }, { ...spend, description: 'Lunch' },
@@ -337,8 +374,20 @@ test('recent shortcuts select three distinct local purchases without copying dat
     { description: 'tea', amount: 2550, category: 'food' },
     { description: 'Lunch', amount: 2100, category: '' },
     { description: 'Train', amount: 2100, category: '' },
+    { description: 'Taxi', amount: 2100, category: '' },
   ]);
   assert.deepEqual(recentSpends([]), []);
+});
+
+test('recent shortcuts show up to 30 unique spends, newest first for both sources', () => {
+  const purchases = Array.from({ length: 40 }, (_, i) => ({
+    kind: 'personal', description: 'Trip ' + i, amount: 5000, spentOn: '2026-04-10',
+  }));
+  const local = recentSpends(purchases);
+  assert.equal(local.length, 30);
+  assert.equal(local[0].description, 'Trip 39');
+  assert.equal(local.at(-1).description, 'Trip 10');
+  assert.deepEqual(recentSpends(purchases.slice().reverse(), 'me'), local);
 });
 
 test('synced shortcuts are bounded and scoped to the signed-in owner', async () => {

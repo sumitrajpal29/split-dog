@@ -57,12 +57,12 @@ export function Field({ label, value, onChangeText, numeric, placeholder, maxLen
   </View>;
 }
 
-export function Dialog({ title, onClose, children }) {
+export function Dialog({ title, onClose, children, action }) {
   return <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView style={styles.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-          <View style={styles.row}><Text style={styles.heading}>{title}</Text><CloseButton onPress={onClose} /></View>
+          <View style={styles.row}><Text style={styles.heading}>{title}</Text><View style={styles.withIcon}>{action}<CloseButton onPress={onClose} /></View></View>
           {children}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -86,20 +86,11 @@ export function today() {
 export const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: paper },
   shellWidth: { width: '100%', maxWidth: 640, alignSelf: 'center' },
-  appBar: { paddingHorizontal: 20, paddingVertical: 8, borderBottomWidth: 1, borderColor: outline, backgroundColor: paper },
   iconButton: { width: 46, height: 46, flexShrink: 0, backgroundColor: wash, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   dangerButton: { backgroundColor: '#fceae6' },
   disabledIcon: { opacity: 0.4 },
   withIcon: { flexDirection: 'row', gap: 8 },
   actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' },
-  tabBar: { paddingVertical: 8, paddingHorizontal: 12, borderTopWidth: 1, borderColor: outline, backgroundColor: paper },
-  tab: { flexDirection: 'row', gap: 7, flex: 1, minHeight: 48, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
-  tabSelected: { backgroundColor: wash },
-  tabLabel: { color: muted, fontWeight: '600', fontSize: 15 },
-  tabLabelSelected: { color: green, fontWeight: '800' },
-  menuBackdrop: { flex: 1, flexDirection: 'row', backgroundColor: '#0005' },
-  menuDrawer: { width: '86%', maxWidth: 340, backgroundColor: paper },
-  menuContent: { paddingHorizontal: 18, paddingVertical: 16, gap: 4 },
   summary: { backgroundColor: wash, borderRadius: 20, padding: 16, gap: 4 },
   summaryAmount: { color: ink, fontSize: 27, fontWeight: '700', letterSpacing: -0.8, fontVariant: ['tabular-nums'] },
   listRow: { minHeight: 48, paddingVertical: 10, borderBottomWidth: 1, borderColor: outline, justifyContent: 'center' },

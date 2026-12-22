@@ -1,17 +1,18 @@
 import { UserError, userMessage } from './errors.js';
 import { ExpenseDays } from './ExpenseDays';
 import { groupActivity } from './spending';
-import { CategoryField, rememberCategory } from './CategoryField';
-import { categoryKey, tabs, visibleTabs } from './categories';
+import { RequireCategory } from './CategoryField';
+import { categorySettingKey } from './spendEntry';
+import { tabs, visibleTabs } from './categories';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking, Platform, Clipboard, AppState, ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Linking, Platform, Clipboard, AppState, ActivityIndicator, Modal, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { balancesFor, parseMoney, splitAmount, suggestPayments } from './ledger.js';
+import { balancesFor, parseMoney, suggestPayments } from './ledger.js';
 import { getSupabaseStatus } from './supabaseStatus.js';
 import { clientForAccount, supabase, watchSession } from './supabaseClient';
 import { resumeGoogleSignIn, signInWithGoogle } from './googleAuth';
-import { deleteGroupExpense, deletePersonalExpense, readMonthlyRecap, savePersonalExpense, watchLedger } from './ledgerStore.js';
+import { deleteGroupExpense, deletePersonalExpense, readMonthlyRecap, watchLedger } from './ledgerStore.js';
 
 import { reconcileReminders, saveDays, selectedDays, supportsReminders } from './cardReminders';
 
@@ -21,7 +22,7 @@ import { convertGuestExpense, changeGuestPersonal, addGuestItem, guestItems, wri
 import { GuestImports, JoinGroup } from './GuestTransfers';
 import { inviteCode } from './invitations';
 import { PersonalOverview } from './PersonalHistory';
-import { CloudDetail, SpendingActions, DeleteExpense, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
+import { CloudDetail, SpendingActions, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
 
 
 function GroupForm({ onSave, onClose }) {
@@ -53,53 +54,6 @@ function GroupForm({ onSave, onClose }) {
     <Field label="Other people (separate names with commas)" value={people} maxLength={500} onChangeText={setPeople} placeholder="Ananya, Ravi, Meera" />
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button title="Create group" disabled={busy} onPress={save} />
-  </Dialog>;
-}
-
-function ExpenseForm({ group, entry, onSave, onDelete, onClose }) {
-  const [category, setCategory] = useState(entry?.category ?? "");
-  const [description, setDescription] = useState(entry?.description ?? '');
-  const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : '');
-  const [payer, setPayer] = useState(entry?.payer ?? group.members[0].id);
-  const [mode, setMode] = useState(entry?.mode ?? 'Equal');
-  const [participants, setParticipants] = useState(entry?.shares.map(share => share.member) ?? group.members.map(member => member.id));
-  const [values, setValues] = useState(entry?.values ?? {});
-  const [error, setError] = useState('');
-  const choices = group.members.map(member => ({ id: member.id, label: member.name }));
-  async function save() {
-    const total = parseMoney(amount);
-    if (!description.trim()) { setError('Add a description for this expense.'); return; }
-    if (!Number.isSafeInteger(total) || total <= 0 || total > 1000000000) {
-      setError('Enter an amount between ₹0.01 and ₹1,00,00,000 with up to two decimal places.');
-      return;
-    }
-    try {
-      const ordered = group.members.map(member => member.id).filter(id => participants.includes(id));
-      const shares = splitAmount(total, mode, ordered, values);
-      await onSave({ id: entry?.id ?? moneyId(), kind: 'expense', createdAt: entry?.createdAt ?? Date.now(), spentOn: entry?.spentOn,
-        category: categoryKey(category), description: description.trim(), amount: total, payer, shares, mode, values });
-      void rememberCategory(null, category);
-    } catch (reason) {
-      setError(userMessage(reason, 'save'));
-    }
-  }
-  return <Dialog title={entry ? 'Edit expense' : 'Add expense'} onClose={onClose}>
-    <Field label="Description" value={description} onChangeText={setDescription} placeholder="Dinner" />
-    <Field label="Amount (₹)" value={amount} onChangeText={setAmount} numeric />
-    <CategoryField value={category} onChange={setCategory} />
-    <Text style={styles.label}>Paid by</Text>
-    <Chips choices={choices} selected={[payer]} onSelect={setPayer} />
-    <Text style={styles.label}>Split between</Text>
-    <Chips choices={choices} selected={participants} onSelect={id => setParticipants(previous =>
-      previous.includes(id) ? previous.filter(person => person !== id) : [...previous, id])} />
-    <Text style={styles.label}>Split method</Text>
-    <Chips choices={['Equal', 'Exact', 'Percent'].map(id => ({ id, label: id }))} selected={[mode]} onSelect={setMode} />
-    {mode !== 'Equal' && choices.filter(choice => participants.includes(choice.id)).map(({ id, label }) =>
-      <Field key={id} label={label + (mode === 'Exact' ? ' (₹)' : ' (%)')} numeric value={values[id] ?? ''}
-        onChangeText={value => setValues(previous => ({ ...previous, [id]: value }))} />)}
-    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    <Button title="Save expense" onPress={save} />
-    <DeleteExpense shared entry={entry} onDelete={onDelete} />
   </Dialog>;
 }
 
@@ -238,6 +192,8 @@ function MoneyScreen({ userId, onClose }) {
   if (form?.action === 'Reminders') return <CardReminderForm bill={form.bill} userId={userId} onClose={() => setForm(null)} />;
   if (form?.action === 'Loans') return <LoanScreen accounts={accounts} userId={userId}
     onClose={() => { setForm(null); setRevision(n => n + 1); }} />;
+  if (form?.action === 'Purchase') return <QuickAdd personalOnly userId={userId}
+    onClose={() => setForm(null)} onSaved={() => setRevision(n => n + 1)} />;
   if (form) return <MoneyForm key={form.action + (form.bill?.id ?? '')} {...form} accounts={accounts} userId={userId}
     onClose={() => setForm(null)} onSaved={() => { setForm(null); setRevision(n => n + 1); }} />;
   return <Dialog title="Money" onClose={onClose}>
@@ -451,8 +407,6 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
   const [amount, setAmount] = useState(bill ? (Number(bill.remaining_paise) / 100).toFixed(2) : action === 'Account' ? '0' : '');
   const [date, setDate] = useState(today);
   const [due, setDue] = useState(today);
-  const [details, setDetails] = useState(false);
-  const [tags, setTags] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [id] = useState(moneyId);
@@ -468,7 +422,7 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
       const signed = action === 'Account' && amount.trim().startsWith('-');
       const units = parseMoney(signed ? amount.trim().slice(1) : amount) * (signed ? -1 : 1);
       if (!Number.isSafeInteger(units) || (action !== 'Account' && units <= 0)) throw new UserError('Enter a valid amount in rupees.');
-      if ((action === 'Account' || action === 'Purchase') && !name.trim()) throw new UserError('Enter a name or description.');
+      if (action === 'Account' && !name.trim()) throw new UserError('Enter an account name.');
       if (action !== 'Account') {
         for (const value of action === 'Statement' ? [date, due] : [date]) {
           const parsed = new Date(value + 'T00:00:00Z');
@@ -479,9 +433,6 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
       if (action === 'Account') {
         result = await supabase.from('money_accounts').upsert({ id, name: name.trim(), kind, opening_paise: units },
           { ignoreDuplicates: true });
-      } else if (action === 'Purchase') {
-        await savePersonalExpense(await clientForAccount(userId), userId, { id, description: name.trim(), amount: units, spentOn: date, accountId: destination, ...tags, category: categoryKey(tags.category) });
-        void rememberCategory(userId, tags.category);
       } else if (action === 'Statement') {
         result = await supabase.from('card_statements').upsert({
           id, card_id: destination, issued_on: date, due_on: due, billed_paise: units,
@@ -508,7 +459,7 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
   }
   return <Dialog title={action} onClose={() => { if (!writing.current) onClose(); }}>
     {action === 'Account' && <Chips choices={['cash','bank','card'].map(id => ({ id, label: id }))} selected={[kind]} onSelect={setKind} />}
-    {(action === 'Account' || action === 'Purchase') && <Field label={action === 'Account' ? 'Account name' : 'Description'} value={name} onChangeText={setName} />}
+    {action === 'Account' && <Field label="Account name" value={name} onChangeText={setName} />}
     <Field label={action === 'Account' ? (kind === 'card' ? 'Opening amount owed (₹)' : 'Opening balance (₹)') : 'Amount (₹)'} numeric value={amount} onChangeText={setAmount} />
     {action !== 'Account' && <Field label={action === 'Statement' ? 'Statement date (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'} value={date} onChangeText={setDate} />}
     {action === 'Statement' && <Field label="Due date (YYYY-MM-DD)" value={due} onChangeText={setDue} />}
@@ -517,17 +468,9 @@ function MoneyForm({ action, bill, accounts, userId, onSaved, onClose }) {
     {action === 'Transfer' && cards.some(a => a.id === destination) && <Text style={styles.small}>This reduces the card balance. To pay a specific bill, use Record payment on that statement.</Text>}
     {action === 'Payment' && <Text style={styles.body}>To {cards.find(a => a.id === destination)?.name} · Due {bill.due_on}</Text>}
     {action !== 'Account' && action !== 'Payment' && <>
-      <Text style={styles.label}>{action === 'Purchase' ? 'Paid with' : action === 'Statement' ? 'Card' : 'To account'}</Text>
-      <Chips choices={action === 'Purchase' ? [{ id: 'none', label: 'Untracked' }, ...choices(accounts)]
-        : choices(action === 'Statement' ? cards : accounts.filter(a => a.id !== source))}
-        selected={[destination ?? 'none']} onSelect={id => setDestination(id === 'none' ? null : id)} />
-    </>}
-    {action === 'Purchase' && <>
-      <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />
-      <Button title={details ? 'Hide details' : 'Add details'} secondary onPress={() => setDetails(!details)} />
-      {details && Object.entries({ paymentMedium: 'Payment medium', mood: 'Mood after purchase' }).map(([key, label]) =>
-        <Field key={key} label={label + ' (optional)'} value={tags[key] ?? ''} maxLength={40}
-          onChangeText={value => setTags(previous => ({ ...previous, [key]: value.toLowerCase().trimStart().replace(/ +/g, '_') || null }))} />)}
+      <Text style={styles.label}>{action === 'Statement' ? 'Card' : 'To account'}</Text>
+      <Chips choices={choices(action === 'Statement' ? cards : accounts.filter(a => a.id !== source))}
+        selected={[destination]} onSelect={setDestination} />
     </>}
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button title={busy ? 'Saving…' : 'Save'} disabled={busy} onPress={save} />
@@ -585,18 +528,21 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   const [tab, setCurrentTab] = useState(null);
   const [settingsError, setSettingsError] = useState('');
   const [settings, setSettings] = useState({});
+  const [requireCategory, setRequireCategory] = useState(false);
+  const categoryKey = categorySettingKey(session?.user.id);
   const visible = visibleTabs(settings.hidden);
   useEffect(() => {
     let live = true;
-    AsyncStorage.multiGet([lastTabKey, settingsKey]).then(([[, saved], [, raw]]) => {
+    AsyncStorage.multiGet([lastTabKey, settingsKey, categoryKey]).then(([[, saved], [, raw], [, required]]) => {
       if (!live) return;
+      setRequireCategory(required === 'true');
       const prefs = JSON.parse(raw || '{}');
       const allowed = visibleTabs(prefs.hidden);
       setSettings(prefs);
       setCurrentTab(allowed.includes(saved) ? saved : allowed[0]);
     }).catch(() => { if (live) setCurrentTab(tabs[0]); });
     return () => { live = false; };
-  }, []);
+  }, [categoryKey]);
   function setTab(next) {
     const target = visible.includes(next) ? next : visible[0];
     setCurrentTab(target);
@@ -690,7 +636,8 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       setError('');
     } finally { writing.current = false; }
   }
-  return <SafeAreaView style={styles.safe}>
+  return <RequireCategory.Provider value={requireCategory}>
+  <SafeAreaView style={styles.safe}>
     <View style={styles.appBar}>
       <View style={[styles.shellWidth, styles.row]}>
         <Text style={styles.brand}>Split Dog</Text>
@@ -762,6 +709,18 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     </View>}
     {dialog?.type === 'settings' && <Dialog title="Settings" onClose={closeDialog}>
       {!!settingsError && <Text accessibilityRole="alert" style={styles.error}>{settingsError}</Text>}
+      <View style={styles.row}>
+        <View style={styles.flex}>
+          <Text style={styles.label}>Require a category</Text>
+          <Text style={styles.small}>For personal and split expenses on this device.</Text>
+        </View>
+        <Switch accessibilityLabel="Require a category" value={requireCategory}
+          trackColor={{ false: '#a5b3aa', true: '#245543' }} onValueChange={next => {
+            setRequireCategory(next);
+            setSettingsError('');
+            AsyncStorage.setItem(categoryKey, String(next)).catch(issue => setSettingsError(userMessage(issue, 'settings')));
+          }} />
+      </View>
       <Text style={styles.section}>Analytics chart</Text>
       <Chips choices={['Bar', 'Pie'].map(id => ({ id, label: id + ' chart' }))}
         selected={[settings.chart ?? 'Bar']} onSelect={chart => updateSettings({ chart })} />
@@ -810,12 +769,12 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       initialTab={dialog.type === 'profile' ? 'UPI' : 'Budget'} addIncome={dialog.type === 'income'}
       onClose={closeDialog} />}
     {dialog?.type === 'quick' && <QuickAdd userId={userId} initialMode={dialog.mode} group={dialog.group}
-      deviceGroups={deviceGroups} onClose={closeDialog} onSaved={mode => { setTab(mode); refreshCloud(); }} onLocal={saveQuickLocal} />}
+      deviceItems={userId ? [] : available} deviceGroups={deviceGroups} onClose={closeDialog} onSaved={mode => { setTab(mode); refreshCloud(); }} onLocal={saveQuickLocal} />}
     {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={deviceGroups} onClose={closeDialog}
       onChanged={items => { if (items) setGroups(items); else refreshCloud(); }}
       onSpend={row => setDialog({ type: 'spend', row })} />}
     {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={closeDialog}
-      onEdit={edit => setDialog({ type: edit.group && !userId ? 'expense' : 'editPersonal', ...edit })}
+      onEdit={edit => setDialog({ type: 'editExpense', ...edit })}
       onOpenGroup={dialog.row.groupTotal && !dialog.row.fromHistory ? undefined : () => {
         if (userId) setDialog({ type: 'spendGroup', group: dialog.row.group });
         else { setActive(dialog.row.group.id); closeDialog(); }
@@ -833,10 +792,11 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       }} />}
     {dialog?.type === 'spendGroup' && <CloudDetail userId={userId} group={dialog.group}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
-    {dialog?.type === 'editPersonal' && <QuickAdd group={dialog.group} userId={userId} original={dialog.entry}
+    {dialog?.type === 'editExpense' && <QuickAdd group={dialog.group} userId={userId} original={dialog.entry}
       deviceGroups={deviceGroups}
       onConvert={async (...args) => setGroups(await convertGuestExpense(...args))}
-      onPersonalChange={async (entry, changes) => setGroups(await changeGuestPersonal(entry, changes))}
+      onGuestChange={async (entry, changes) => setGroups(await (dialog.group
+        ? writeGuestEntry(dialog.group.id, changes, entry) : changeGuestPersonal(entry, changes)))}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
     {dialog?.type === 'imports' && session && <GuestImports items={available} user={session.user}
       onSaved={next=>{setGroups(next);setCloudVersion(n=>n+1);}} onClose={()=>setDialog(null)} />}
@@ -861,13 +821,9 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       if(error)throw error;
       refreshCloud();setTab('Split');setDialog(null);
     }} />}
-    {dialog?.type === 'expense' && <ExpenseForm group={dialog.group ?? group} entry={dialog.entry} onClose={() => setDialog(null)} onSave={saveEntry}
-      onDelete={async () => {
-        setGroups(await writeGuestEntry((dialog.group ?? group).id, null, dialog.entry));
-        closeDialog();
-      }} />}
     {dialog?.type === 'payment' && <PaymentForm upi={guestUpi} group={group} payment={dialog.payment} onClose={() => setDialog(null)} onSave={saveEntry} />}
-  </SafeAreaView>;
+  </SafeAreaView>
+  </RequireCategory.Provider>;
 }
 
 class ScreenRecovery extends React.Component {

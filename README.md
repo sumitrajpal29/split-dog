@@ -13,6 +13,22 @@ npm start
 
 Open the Expo project on Android or iPhone using a compatible Expo client or development build. Use `npm run android` with an Android emulator and `npm run ios` with an iOS Simulator on macOS. Use `npm run web` for a browser preview.
 
+## Add a spend
+
+Open **Add expense** and enter an amount and a description. Tap a recent
+personal spend to reuse its description, amount and category. You can edit
+all three before saving. The calendar starts on **Today** for new spends.
+Tap it to choose **Yesterday** or another date. **More** holds private details
+and payment accounts when available.
+
+In **Split**, choose people or an existing group. Tap the payer or split
+summary to change who paid, who shares the expense and how to divide it.
+
+Categories are optional by default. Turn on **Menu → Settings → Require a
+category** to require one when adding or editing personal and split expenses.
+The preference is stored separately for each account and guest mode on this
+device. Existing expenses are unchanged until edited.
+
 ## Try the ledger
 
 1. Create a group with Ananya, Ravi, and Meera.

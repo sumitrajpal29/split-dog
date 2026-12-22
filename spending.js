@@ -24,7 +24,7 @@ export function deviceSpending(items) {
   });
 }
 
-function deviceDate(timestamp) {
+export function deviceDate(timestamp) {
   const date = new Date(timestamp);
   if (!Number.isFinite(+date)) return '';
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');

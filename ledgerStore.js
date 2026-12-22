@@ -28,6 +28,12 @@ export function listPersonalExpenses(client, userId, cursor) {
     'spent_on', cursor);
 }
 
+export function listRecentSpends(client, userId) {
+  return dataFrom(client.from('personal_expenses').select('description,amount_paise,category')
+    .eq('owner_id', userId).order('spent_on', { ascending: false })
+    .order('created_at', { ascending: false }).limit(pageSize));
+}
+
 export async function spendingPage(client, userId, before) {
   const personal = () => client.from('personal_expenses').select(personalFields).eq('owner_id', userId);
   const shared = () => client.from('expenses')

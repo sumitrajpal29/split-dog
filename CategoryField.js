@@ -19,21 +19,24 @@ export async function rememberCategory(userId, value) {
   } catch { /* Suggestions are optional even when device storage is unavailable. */ }
 }
 
-export function CategoryField({ userId, value = '', onChange }) {
+export const RequireCategory = React.createContext(false);
+
+export function CategoryField({ userId, value = '', onChange, onChoose }) {
+  const required = React.useContext(RequireCategory);
   const [recent, setRecent] = useState([]);
-  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   useEffect(() => {
     let active = true;
     setRecent([]);
     recentCategories(userId).then(keys => { if (active) setRecent(keys); }).catch(() => {});
     return () => { active = false; };
   }, [userId]);
-  const choices = suggestions(value, recent);
+  const choices = suggestions(editing ? value : '', recent);
   return <>
-    <Field label="Category (optional)" placeholder="Choose or type a category" maxLength={40}
-      value={value.replace(/_/g, ' ')} onFocus={() => setOpen(true)} onPressIn={() => setOpen(true)}
-      onChangeText={text => { onChange(text); setOpen(true); }} />
-    {open && choices.length > 0 && <Chips choices={choices} selected={[categoryKey(value)]}
-      onSelect={id => { onChange(categoryLabel(id)); setOpen(false); }} />}
+    <Field label={required ? 'Category (required)' : 'Category (optional)'} placeholder="Choose or type a category" maxLength={40}
+      value={value.replace(/_/g, ' ')} selectTextOnFocus
+      onChangeText={text => { onChange(text); setEditing(true); }} />
+    {choices.length > 0 && <Chips choices={choices} selected={[categoryKey(value)]}
+      onSelect={id => { onChange(categoryLabel(id)); onChoose(); }} />}
   </>;
 }

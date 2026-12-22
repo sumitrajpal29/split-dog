@@ -20,10 +20,20 @@ months. Tap the total to open that month's analytics. Spending includes personal
 expenses, your share of splits and applicable loan charges. Split balances and
 recent spending show the latest activity across months.
 
-- **History** combines personal expenses, shared bills and repayments. Search
-  by description, category, person, group or exact amount. Filter by type,
-  dates, category or a linked payment account. **Splits → Split changes**
-  keeps the group change log and its Undo actions.
+- **Splits** lists named groups and people, most recent first. Tap a person
+  for their net balance across direct bills and groups. Green means they owe
+  you, red means you owe them. The totals at the top keep amounts due across
+  different groups and direct bills separate.
+- The top-right **History** button shows shared expenses and repayments.
+  Inside a group it shows only that group's activity. Inside a person's page
+  it shows bills and repayments they participated in. Search by description,
+  person or amount, or filter by type, date, category or payment account.
+  Open **Changes** in all-split or group history to review edits and use Undo.
+  Personal spending remains available through **Analytics**.
+- **Finances → Payment options** lets you add an account with an opening
+  balance. If you pay a split, the full bill comes out of that account.
+  Your spending total still counts just your share. Select an account when
+  recording a repayment to track the money entering or leaving it.
 - **Finances → Monthly budget** sets an optional target for each month. It
   doesn't change account balances. Recurring suggestions open an editable
   draft and only create a spend when you save it.
@@ -44,8 +54,16 @@ before saving. The calendar starts on **Today** for new spends.
 Tap it to choose **Yesterday** or another date. **More** holds private details
 and payment accounts when available.
 
-In **Split**, choose people or an existing group. Tap the payer or split
-summary to change who paid, who shares the expense and how to divide it.
+In **Split**, tap **Choose people or group**. Swipe through recent groups or
+people and use the **+** at the end of either row to add more. Choose one
+or more people for a direct bill. Only **Create group** adds a named group.
+Open a group you created to rename it. Select existing people to keep their
+balances together. Matching names alone never merge people.
+
+Tap the payer or split summary to change who paid, who shares the expense
+and how to divide it. **More** lets you choose a payment mode and rate your
+mood with an emoji on both personal and shared expenses. These details and
+the account you paid from are private.
 For **Percent** or **Exact**, enter a value for every selected person, including
 zero if needed. **Done** becomes available when percentages total 100% or
 exact shares match the bill.
@@ -62,7 +80,7 @@ device. Existing expenses are unchanged until edited.
 
 ## Try the ledger
 
-1. Open **Splits → New group** and add Ananya, Ravi, and Meera.
+1. Open **Splits** and tap **+** next to **Groups** and add Ananya, Ravi, and Meera.
 2. Add a ₹1,200 expense paid by Ananya and split it equally.
 3. Add a ₹600 expense paid by Ravi and split it equally.
 4. Record ₹250 of Meera's suggested ₹600 repayment to Ananya. The remaining suggestion should be ₹350.
@@ -100,7 +118,9 @@ links or codes on the current browser or device. Sign in, choose **Settings →
 Review device data**, check the destination email, and import the items you want.
 For older ledgers, select the participant who represents you. Each import is
 reserved for that account and removed from guest storage after the server confirms
-it. Retrying an interrupted import uses the same identifiers. Clearing browser
+it. Guest payment options stay on the device and retain the balance impact
+of imported purchases. You can link a synced account after import.
+Retrying an interrupted import uses the same identifiers. Clearing browser
 site data or uninstalling the app before import can erase the only copy.
 
 Personal expenses are private to their owner. **Splits** shows the groups
@@ -108,7 +128,7 @@ linked to the signed-in account. Google supplies the
 display name stored on each linked member. Supabase's user UUID identifies the
 account across devices. To invite someone, choose their existing participant in
 the synced group and copy its invitation link or code. The recipient selects
-**Splits → Join group** and accepts while signed in. Their existing shares and
+**Splits → Join** and accepts while signed in. Their existing shares and
 repayments stay attached to that participant. A signed-out recipient can save
 the invite and accept it from the guest review after signing in.
 

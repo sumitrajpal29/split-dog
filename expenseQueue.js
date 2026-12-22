@@ -24,8 +24,8 @@ async function submit(owner, job) {
   }
   let saved;
   if(members) {
-    const {data,error}=await client.rpc('create_quick_split',{p_group_id:groupId,p_expense_id:entry.id,p_self_member_id:self,
-      p_members:members.map(m=>({id:m.id,display_name:m.name})),p_payer_id:entry.payer,p_description:entry.description,
+    const {data,error}=await client.rpc(members.some(m => m.personId) ? 'create_direct_split' : 'create_quick_split',{p_group_id:groupId,p_expense_id:entry.id,p_self_member_id:self,
+      p_members:members.map(m=>({id:m.id,display_name:m.name,person_id:m.personId})),p_payer_id:entry.payer,p_description:entry.description,
       p_amount_paise:entry.amount,p_split_method:entry.mode.toLowerCase(),p_spent_on:entry.spentOn,
       p_shares:entry.shares.map(s=>({member_id:s.member,amount_paise:s.amount,
         percentage_basis_points:entry.mode==='Percent'?parseMoney(entry.values[s.member]):null}))});

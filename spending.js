@@ -37,7 +37,7 @@ export function personalRow(original) {
 
 export function shareRow(original) {
   return { ...personalRow(original), shared: true, category: original.shared_expense_notes[0]?.category,
-    group: { id: original.group_id, name: original.groups?.name, creator: original.groups?.created_by, members: [] },
+    group: { id: original.group_id, name: original.groups?.name, kind: original.groups?.kind, creator: original.groups?.created_by, members: [] },
     amount: Number(original.expense_shares[0].amount_paise) };
 }
 

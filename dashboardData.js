@@ -134,7 +134,7 @@ export async function cloudDashboard(client, userId, month, today) {
       .eq('owner_id', userId).order('spent_on', { ascending: false })
       .order('created_at', { ascending: false }).limit(month === today.slice(0, 7) ? 120 : 3)),
     read(client.from('expenses')
-      .select('id,group_id,description,amount_paise,spent_on,created_at,updated_at,groups(name,created_by),shared_expense_notes(category),expense_shares!inner(amount_paise,group_members!inner(user_id))')
+      .select('id,group_id,description,amount_paise,spent_on,created_at,updated_at,groups(name,created_by,kind),shared_expense_notes(category,payment_medium,mood),expense_shares!inner(amount_paise,group_members!inner(user_id))')
       .eq('expense_shares.group_members.user_id', userId).gt('expense_shares.amount_paise', 0)
       .eq('shared_expense_notes.owner_id', userId)
       .order('spent_on', { ascending: false }).order('created_at', { ascending: false }).limit(3)),

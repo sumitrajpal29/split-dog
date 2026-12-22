@@ -57,12 +57,12 @@ export function Field({ label, value, onChangeText, numeric, placeholder, maxLen
   </View>;
 }
 
-export function Dialog({ title, onClose, children }) {
+export function Dialog({ title, onClose, children, action }) {
   return <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView style={styles.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-          <View style={styles.row}><Text style={styles.heading}>{title}</Text><CloseButton onPress={onClose} /></View>
+          <View style={styles.row}><Text style={styles.heading}>{title}</Text><View style={styles.withIcon}>{action}<CloseButton onPress={onClose} /></View></View>
           {children}
         </ScrollView>
       </KeyboardAvoidingView>

@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 
 import { categoryKey, categoryLabel } from './categories';
 import { userMessage } from './errors';
 import { ExpenseDays } from './ExpenseDays';
-import { deviceHistoryRows, filterHistory, historyPage, historyPageSize } from './historyFilters';
+import { deviceHistoryRows, filterHistory, historyPage, historyPageSize, personHistory } from './historyFilters';
 import { adjacentPeriod, periodRange } from './periods';
 import { DatePicker } from './SpendEditor';
 import { supabase } from './supabaseClient';
@@ -60,7 +60,7 @@ function Filters({ filters, update, rows, accounts }) {
   </View>;
 }
 
-export function UnifiedHistory({ userId, items, revision, onSpend, onClose, visible = true }) {
+export function UnifiedHistory({ userId, items, revision, onSpend, onClose, group, person, onChanges, deviceAccounts = [], visible = true }) {
   const [filters, setFilters] = useState(initial);
   const [expanded, setExpanded] = useState(false);
   const [limit, setLimit] = useState(historyPageSize);
@@ -69,11 +69,12 @@ export function UnifiedHistory({ userId, items, revision, onSpend, onClose, visi
   const [accounts, setAccounts] = useState([]);
   const [accountError, setAccountError] = useState('');
   const [retry, setRetry] = useState(0);
-  const scope = JSON.stringify([userId, revision, filters.type, filters.start, filters.end]);
+  const scope = JSON.stringify([userId, revision, group?.id, filters.type, filters.start, filters.end]);
   const current = cloud?.scope === scope ? cloud : null;
-  const rows = useMemo(() => userId ? current?.rows ?? [] : deviceHistoryRows(items),
-    [userId, current, items]);
-  const matches = useMemo(() => filterHistory(rows, filters), [rows, filters]);
+  const rows = useMemo(() => userId ? current?.rows ?? [] : deviceHistoryRows(items.filter(item => item.members && (!group || item.id === group.id))),
+    [userId, current, items, group]);
+  const scoped = useMemo(() => personHistory(rows, person), [rows, person]);
+  const matches = useMemo(() => filterHistory(scoped, filters), [scoped, filters]);
   const more = userId && (!current || current.cursor);
   const loading = !!more && !current?.error && matches.length < limit && rows.length < scanLimit;
   const count = [filters.start || filters.end, filters.category, filters.account].filter(Boolean).length;
@@ -90,7 +91,7 @@ export function UnifiedHistory({ userId, items, revision, onSpend, onClose, visi
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const result = await historyPage(supabase, userId, current?.cursor, controller.signal, filters);
+        const result = await historyPage(supabase, userId, current?.cursor, controller.signal, { ...filters, splitsOnly: true, groupId: group?.id });
         if (!controller.signal.aborted) setCloud({ scope, cursor: result.cursor,
           rows: [...(current?.rows ?? []), ...result.rows] });
       } catch (issue) {
@@ -117,7 +118,11 @@ export function UnifiedHistory({ userId, items, revision, onSpend, onClose, visi
   }, [visible, expanded, retry, userId]);
 
   if (!visible) return null;
-  return <Dialog title="History" onClose={onClose}>
+  return <Dialog title="Split history" onClose={onClose}>
+    <View style={styles.row}>
+      <Text numberOfLines={1} style={[styles.label, styles.flex]}>{group?.name ?? person?.name ?? 'All splits'}</Text>
+      {!person && <Button secondary title="Changes" icon="history" onPress={onChanges} />}
+    </View>
     <View style={styles.row}>
       <View style={s.search}>
         <Icon name="magnify" size={20} />
@@ -130,7 +135,7 @@ export function UnifiedHistory({ userId, items, revision, onSpend, onClose, visi
         onPress={() => setExpanded(!expanded)} />
     </View>
     <View style={s.types}>
-      {['', 'Personal', 'Splits', 'Repayments'].map(type =>
+      {['', 'Splits', 'Repayments'].map(type =>
         <Pressable key={type} accessibilityRole="button" accessibilityState={{ selected: filters.type === type }}
           style={[s.type, filters.type === type && s.active]}
           onPress={() => update({ type, ...(type === 'Repayments' ? { category: '' } : {}) })}>
@@ -138,7 +143,7 @@ export function UnifiedHistory({ userId, items, revision, onSpend, onClose, visi
         </Pressable>)}
     </View>
     {expanded && <>
-      <Filters filters={filters} update={update} rows={rows} accounts={accounts} />
+      <Filters filters={filters} update={update} rows={scoped} accounts={userId ? accounts : deviceAccounts} />
       {!!accountError && <>
         <Text accessibilityRole="alert" style={styles.error}>{accountError}</Text>
         <Button title="Retry accounts" secondary onPress={() => setRetry(n => n + 1)} />
@@ -157,8 +162,8 @@ export function UnifiedHistory({ userId, items, revision, onSpend, onClose, visi
       <Button secondary title="Retry" onPress={() => setCloud({ ...current, error: '' })} />
     </>}
     {!more && !current?.error && !matches.length &&
-      <Text style={styles.small}>{rows.length || filters.query || filters.type || count ? 'No matches. Try another search or clear your filters.'
-        : 'Your expenses and repayments will appear here.'}</Text>}
+      <Text style={styles.small}>{scoped.length || filters.query || filters.type || count ? 'No matches. Try another search or clear your filters.'
+        : 'Your splits and repayments will appear here.'}</Text>}
     {!loading && !current?.error && (matches.length > limit || !!more) &&
       <Button secondary title={matches.length < limit ? 'Search older entries' : 'Show older entries'} onPress={() => {
         if (matches.length >= limit) setLimit(n => n + historyPageSize);

@@ -1,3 +1,7 @@
+import { Directory, useSplitDirectory } from './useSplitDirectory';
+import { DirectoryDialog, PersonDetail, SplitLists } from './SplitPeople';
+import { localOnly } from './splitDirectory';
+import { DeviceOptions, accountLabel } from './PaymentOptions';
 import { UserError, userMessage } from './errors.js';
 import { ExpenseDays } from './ExpenseDays';
 import { deviceSpending, groupActivity } from './spending';
@@ -12,7 +16,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { balancesFor, parseMoney, suggestPayments } from './ledger.js';
 import { getSupabaseStatus } from './supabaseStatus.js';
-import { clientForAccount, supabase, watchSession } from './supabaseClient';
+import { supabase, watchSession } from './supabaseClient';
 import { resumeGoogleSignIn, signInWithGoogle } from './googleAuth';
 import { deleteGroupExpense, deletePersonalExpense, readMonthlyRecap, watchLedger } from './ledgerStore.js';
 
@@ -24,42 +28,12 @@ import { convertGuestExpense, changeGuestPersonal, addGuestItem, guestItems, wri
 import { GuestImports, JoinGroup } from './GuestTransfers';
 import { inviteCode } from './invitations';
 import { Analytics } from './PersonalHistory';
-import { CreatedNotice, CloudDetail, SpendingActions, SplitHistory, QuickAdd, CloudLedgers, PendingSync, SplitRow, SplitSummary } from './SplitFlows';
+import { CreatedNotice, CloudDetail, SpendingActions, SplitHistory, QuickAdd, PendingSync, SplitSummary } from './SplitFlows';
 
-
-function GroupForm({ onSave, onClose }) {
-  const [name, setName] = useState('');
-  const [people, setPeople] = useState('');
-  const [error, setError] = useState('');
-  const [id]=useState(moneyId);
-  const [busy,setBusy]=useState(false);
-  async function save() {
-    if(busy)return;
-    const names = people.split(',').map(person => person.trim()).filter(Boolean);
-    names.unshift('You');
-    if (!name.trim() || names.length < 2 || new Set(names.map(person => person.toLowerCase())).size !== names.length) {
-      setError('Enter a group name and at least one other person. Use different names for everyone.');
-      return;
-    }
-    if (names.some(person => person.length > 100)) { setError('Keep each name within 100 characters.'); return; }
-    setBusy(true);
-    setError('');
-    try {
-      const members = names.map(person => ({id:moneyId(), name:person}));
-      await onSave({id, name:name.trim(), self:members[0].id, members, entries:[]});
-    }
-    catch(e){setError(userMessage(e, 'group'));}
-    finally{setBusy(false);}
-  }
-  return <Dialog title="New group" onClose={onClose}>
-    <Field label="Group name" value={name} onChangeText={setName} placeholder="Weekend trip" />
-    <Field label="Other people (separate names with commas)" value={people} maxLength={500} onChangeText={setPeople} placeholder="Ananya, Ravi, Meera" />
-    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    <Button title="Create group" disabled={busy} onPress={save} />
-  </Dialog>;
-}
 
 function PaymentForm({ group, payment, onSave, onClose, upi }) {
+  const { accounts } = React.useContext(Directory);
+  const [accountId, setAccountId] = useState(null);
   const [amount, setAmount] = useState((payment.amount / 100).toFixed(2));
   const [error, setError] = useState('');
   const member = id => group.members.find(person => person.id === id).name;
@@ -70,13 +44,18 @@ function PaymentForm({ group, payment, onSave, onClose, upi }) {
       return;
     }
     try {
-      await onSave({ ...payment, amount: units, id: moneyId(), kind: 'payment', createdAt: Date.now() });
+      await onSave({ ...payment, accountId, amount: units, id: moneyId(), kind: 'payment', createdAt: Date.now() });
     } catch (issue) { setError(userMessage(issue, 'payment')); }
   }
   return <Dialog title="Record repayment" onClose={onClose}>
     <Text style={styles.body}>{member(payment.from)} paid {member(payment.to)}</Text>
     <Field label="Amount (₹)" value={amount} onChangeText={setAmount} numeric />
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    {!!accounts.length && [payment.from, payment.to].includes(group.self) && <>
+      <Text style={styles.label}>{payment.to === group.self ? 'Received into' : 'Paid from'}</Text>
+      <Chips choices={[{ id: null, label: 'Untracked' }, ...accounts.map(a => ({ id: a.id, label: accountLabel(a) }))]}
+        selected={[accountId]} onSelect={setAccountId} />
+    </>}
     {upi && group.self===payment.to && <><Text selectable style={styles.body}>{upi}</Text><IconButton icon="content-copy" label="Copy payment details"
       onPress={()=>Clipboard.setString(member(payment.to)+' · '+upi+' · ₹'+amount)} /></>}
     <Button title="Record repayment" onPress={save} />
@@ -146,7 +125,7 @@ function Account({ session, onClose }) {
   </Dialog>;
 }
 
-function MoneyScreen({ userId, onClose, transfer = false }) {
+function MoneyScreen({ userId, onClose, transfer = false, optionsOnly = false }) {
   const [created, setCreated] = useState(null);
   const transferRequested = useRef(transfer);
   const [accounts, setAccounts] = useState([]);
@@ -167,9 +146,9 @@ function MoneyScreen({ userId, onClose, transfer = false }) {
       try {
         const [balances, bills, recap] = await Promise.all([
           supabase.from('money_account_balances').select('id,name,kind,balance_paise').eq('owner_id', userId).order('name').order('id'),
-          supabase.from('card_statement_balances').select('id,card_id,issued_on,due_on,remaining_paise,billed_paise')
+          optionsOnly ? { data: [] } : supabase.from('card_statement_balances').select('id,card_id,issued_on,due_on,remaining_paise,billed_paise')
             .eq('owner_id', userId).order('issued_on', { ascending: false }).order('id').limit(limit + 1),
-          readMonthlyRecap(supabase, today()),
+          optionsOnly ? { spending_paise: 0 } : readMonthlyRecap(supabase, today()),
         ]);
         if (balances.error || bills.error) throw balances.error ?? bills.error;
         if (current && request === generation) {
@@ -179,7 +158,7 @@ function MoneyScreen({ userId, onClose, transfer = false }) {
             if (balances.data.length > 1 && balances.data.some(a => a.kind !== 'card')) setForm({ action: 'Transfer' });
           }
           setStatements(bills.data);
-          if (supportsReminders) void reconcileReminders(supabase, userId).catch(() => {});
+          if (!optionsOnly && supportsReminders) void reconcileReminders(supabase, userId).catch(() => {});
           setMonthlySpending(recap.spending_paise);
           setReady(true);
           setError('');
@@ -191,7 +170,7 @@ function MoneyScreen({ userId, onClose, transfer = false }) {
     void refresh();
     const stop = watchLedger(supabase, { userId }, refresh);
     return () => { current = false; stop(); };
-  }, [userId, revision, limit, viewingLoans]);
+  }, [userId, revision, limit, viewingLoans, optionsOnly]);
 
   if (form?.action === 'Finance') return <FinanceTools userId={userId} accounts={accounts} onClose={() => { setForm(null); setRevision(n => n + 1); }} />;
   if (form?.action === 'Reminders') return <CardReminderForm bill={form.bill} userId={userId} onClose={() => setForm(null)} />;
@@ -201,7 +180,7 @@ function MoneyScreen({ userId, onClose, transfer = false }) {
     onClose={() => setForm(null)} onSaved={() => setRevision(n => n + 1)} />;
   if (form) return <MoneyForm key={form.action + (form.bill?.id ?? '')} {...form} accounts={accounts} userId={userId}
     onClose={() => setForm(null)} onSaved={() => { setForm(null); setRevision(n => n + 1); }} />;
-  return <Dialog title="Accounts, cards & loans" onClose={onClose}>
+  return <Dialog title={optionsOnly ? "Payment options" : "Accounts, cards & loans"} onClose={onClose}>
     {created && <CreatedNotice created={created} onDismiss={() => setCreated(null)} onUndone={() => setRevision(n => n + 1)} />}
     {transfer && ready && (accounts.length < 2 || !accounts.some(a => a.kind !== 'card')) &&
       <Text style={styles.small}>To transfer, add at least two accounts including a bank or cash account.</Text>}
@@ -209,14 +188,16 @@ function MoneyScreen({ userId, onClose, transfer = false }) {
       <Button title="Retry" onPress={() => setRevision(n => n + 1)} /></>}
     {!ready && !error && <ActivityIndicator />}
     {ready && <>
+      {optionsOnly ? <Text style={styles.small}>Only you can see these accounts. A split you pay for uses the full bill amount.</Text> : <>
       <Text style={styles.section}>Spent this month</Text>
       <Text style={styles.heading}>{money(Number(monthlySpending))}</Text>
       <Text style={styles.small}>Personal expenses, your shares of synced splits, and paid loan charges</Text>
-      <Text style={styles.section}>Your accounts</Text>
+      <Text style={styles.section}>Your accounts</Text></>}
       {accounts.map(account => <View key={account.id} style={styles.row}>
         <Text style={[styles.body, styles.flex]}>{account.name} · {account.kind}</Text>
-        <Text style={styles.label}>{money(Number(account.balance_paise))}{account.kind === 'card' ? ' owed' : ''}</Text>
+        <Text style={styles.label}>{money(Number(account.balance_paise))}{account.kind === 'card' ? ' owed' : optionsOnly ? ' left' : ''}</Text>
       </View>)}
+      {optionsOnly ? <Button title="Add payment option" onPress={() => setForm({ action: 'Account' })} /> : <>
       <Button title="Budget, assets and investments" secondary onPress={() => setForm({ action: 'Finance' })} />
       <Button title="Add account" secondary onPress={() => setForm({ action: 'Account' })} />
       <Button title="Loans and EMIs" secondary onPress={() => setForm({ action: 'Loans' })} />
@@ -236,7 +217,7 @@ function MoneyScreen({ userId, onClose, transfer = false }) {
           ? <Button title="Record payment" onPress={() => setForm({ action: 'Payment', bill })} />
           : <Text style={styles.small}>Add a cash or bank account to record a payment.</Text>)}
       </View>)}
-      {statements.length > limit && <Button title="Older statements" secondary onPress={() => setLimit(n => n + 20)} />}
+      {statements.length > limit && <Button title="Older statements" secondary onPress={() => setLimit(n => n + 20)} />}</>}
     </>}
   </Dialog>;
 }
@@ -526,6 +507,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   useEffect(()=>{if(session)return;let live=true;AsyncStorage.getItem('split-dog-device-upi').then(v=>{if(live)setGuestUpi(v??'');}).catch(()=>{});return()=>{live=false;};},[]);
   const [groups, setGroups] = useState(null);
   const [active, setActive] = useState(null);
+  const [personId, setPersonId] = useState(null);
   const userId = session?.user.id;
   const [tab, setTab] = useState('Home');
   const [now, setNow] = useState(today);
@@ -539,7 +521,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   const [requireCategory, setRequireCategory] = useState(false);
   const categoryKey = categorySettingKey(userId);
   const homeKey = 'split-dog-home:' + (userId ?? 'guest');
-  const available = useMemo(() => groups?.filter(item => !item.claimedBy || item.claimedBy === userId) ?? [], [groups, userId]);
+  const available = useMemo(() => groups?.filter(item => (!item.claimedBy || item.claimedBy === userId) && (!userId || !localOnly(item))) ?? [], [groups, userId]);
   const deviceGroups = available.filter(item => item.members && !item.claimedBy);
   const group = !session && deviceGroups.find(item => item.id === active);
   useEffect(() => {
@@ -570,6 +552,15 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     persist(homeKey, next);
   }
   const [dialog, setDialog] = useState(null);
+  const directory = useSplitDirectory({ userId, items: available, setItems: setGroups, now,
+    active: tab === 'Split' || ['group','quick','editExpense','spendGroup'].includes(dialog?.type),
+    revision: cloudVersion, refresh: refreshCloud });
+  const person = directory.people.find(p => p.id === personId);
+  function back() {
+    if (group) setActive(null);
+    else if (person) setPersonId(null);
+    else setTab('Home');
+  }
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const writing = useRef(false);
@@ -600,6 +591,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       setTab('Split');
       setActive(openGroup ? item.id : null);
     } else if (item.kind === 'personal') {
+      setPersonId(null);
       setTab('Home');
     }
     setDialog(null);
@@ -612,19 +604,15 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   useEffect(() => {
     if (tab === 'Home' && !group) return;
     const handler = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (group) setActive(null);
-      else setTab('Home');
+      back();
       return true;
     });
     return () => handler.remove();
-  }, [tab, group]);
+  }, [tab, group, person]);
   if (loading || settings === null) return <ActivityIndicator style={styles.safe} />;
   if (!groups) return <SafeAreaView style={styles.safe}><View style={styles.content}>
     <Text accessibilityRole="alert" style={styles.error}>{error}</Text><Button title="Try again" onPress={load} />
   </View></SafeAreaView>;
-  const deviceBalances = !session && tab === 'Split' && !group
-    ? deviceGroups.map(item => ({ ...item, balance: balancesFor(item)[item.self ?? item.members[0].id] ?? 0 }))
-    : [];
   const closeDialog = () => setDialog(null);
   const openDialog = (type, props) => {
     if (type === 'history') setHistoryOpen(true);
@@ -632,12 +620,18 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   };
   const openSpend = row => openDialog('spend', { row });
   const returnFromSpend = () => historyOpen ? openDialog('history') : closeDialog();
-  const showSplits = () => { setTab('Split'); setActive(null); closeDialog(); };
+  const showSplits = () => { setPersonId(null); setTab('Split'); setActive(null); closeDialog(); };
   const onCreated = notice => { if (!notice.inGroupDialog) setCreated(notice); };
   const onUndone = items => { if (items) setGroups(items); else refreshCloud(); };
-  const title = group ? group.name : tab === 'Home' ? 'Split Dog' : 'Splits';
+  const title = group ? group.name : tab === 'Home' ? 'Split Dog' : person?.name ?? 'Splits';
   const isHome = tab === 'Home' && !group;
-  const add = () => openDialog('quick', { mode: isHome ? 'Personal' : 'Split', group: group || undefined });
+  function openGroup(row) {
+    setTab('Split');
+    if (userId) openDialog('spendGroup', { group: row });
+    else { setActive(row.id); closeDialog(); }
+  }
+  const add = () => openDialog('quick', { mode: isHome ? 'Personal' : 'Split',
+    person: isHome || group ? undefined : person, group: group || undefined });
   function paymentProfile() {
     if (userId) return openDialog('profile');
     setUpiDraft(guestUpi);
@@ -665,16 +659,20 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       setError('');
     } finally { writing.current = false; }
   }
-  return <RequireCategory.Provider value={requireCategory}>
+  return <Directory.Provider value={directory}><RequireCategory.Provider value={requireCategory}>
   <SafeAreaView style={styles.safe}>
     <AppHeader title={title} session={session} onAccount={() => openDialog(userId ? 'account' : 'signIn')}
-      onBack={isHome ? null : () => group ? setActive(null) : setTab('Home')} />
-    <ScrollView key={group?.id || tab} style={styles.flex} contentContainerStyle={[styles.content,
+      onHistory={!isHome ? () => openDialog('history') : null}
+      onBack={isHome ? null : back} />
+    <ScrollView key={group?.id || person?.id || tab} style={styles.flex} contentContainerStyle={[styles.content,
       { maxWidth: 560, paddingHorizontal: 20, paddingTop: 6, paddingBottom: 25, gap: 13 }]}>
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {!!settingsError && <Text accessibilityRole="alert" style={styles.error}>{settingsError}</Text>}
       {group ? <>
-        <Text style={styles.small}>{group.members.length} members · INR</Text>
+        <View style={styles.row}>
+          <Text style={styles.small}>{group.members.length} people · {group.kind === 'one_off' ? 'Direct split' : 'INR'}</Text>
+          {group.kind !== 'one_off' && <Button title="Rename group" secondary icon="pencil-outline" onPress={() => openDialog('rename')} />}
+        </View>
         <Text style={styles.section}>Balances</Text>
         <View style={styles.card}>{group.members.map(person => <View key={person.id} style={styles.row}>
           <Text style={[styles.body, styles.flex]}>{person.name}</Text>
@@ -697,20 +695,9 @@ function Ledger({ session, incomingInvite, clearInvite }) {
           active={!['money','finance','profile','income','worth','transfer','spendGroup'].includes(dialog?.type)}
           settings={home} update={updateHome} open={openDialog} onSpend={openSpend} onSplits={showSplits}
           onRepeat={preset => openDialog('quick', { preset })} />
-        : <>
-          <View style={styles.row}>
-            <View style={styles.flex}><Button icon="account-multiple-plus-outline" secondary title="New group" onPress={() => openDialog('group')} /></View>
-            <View style={styles.flex}><Button icon="link-variant" secondary title="Join group" onPress={() => openDialog('join')} /></View>
-          </View>
-          {session ? <CloudLedgers userId={userId} revision={cloudVersion} onCreated={onCreated} /> : <>
-            <SplitSummary balances={deviceBalances.map(item => item.balance)} />
-            <Text style={styles.section}>Groups &amp; one-offs</Text>
-            {deviceBalances.length ? deviceBalances.map(item => <SplitRow key={item.id}
-              name={item.name} detail={item.kind === 'one_off' ? 'One-off split' : item.members.length + ' members'}
-              balance={item.balance} onPress={() => setActive(item.id)} />)
-              : <Text style={styles.small}>Tap + to split a bill with people or choose a group.</Text>}
-          </>}
-          <NavRow title="Split changes" icon="history" onPress={() => openDialog('splitHistory')} />
+        : person ? <PersonDetail person={person} onGroup={openGroup} /> : <>
+          <SplitSummary balances={directory.loading || directory.error ? undefined : directory.all.map(row => row.balance)} />
+          <SplitLists onGroup={openGroup} onPerson={setPersonId} open={openDialog} />
           <NavRow title="Payment profile" icon="account-cash-outline" onPress={paymentProfile} />
           {!userId && available.some(item => item.kind === 'invitation') &&
             <NavRow title="Saved invitations" icon="email-outline" onPress={() => openDialog('savedInvites')} />}
@@ -725,11 +712,12 @@ function Ledger({ session, incomingInvite, clearInvite }) {
             <View style={styles.withIcon}><Icon name="cellphone" size={16} color="#55635a" />
               <Text style={styles.small}>On this device</Text></View>}
         </View>
-        <FloatingAdd title={isHome || group ? 'Add expense' : 'Add split'} expanded={home.labelAdd || (!userId && !available.length)}
-          onPress={add} onLongPress={() => openDialog('actions')} />
+        {group?.kind !== 'one_off' && <FloatingAdd title={isHome || group ? 'Add expense' : 'Add split'} expanded={home.labelAdd || (!userId && !available.length)}
+          onPress={add} onLongPress={() => openDialog('actions')} />}
       </View>
     </View>
     {historyOpen && <UnifiedHistory userId={userId} items={userId ? [] : available} revision={cloudVersion}
+      group={group || undefined} person={group ? undefined : person} onChanges={() => openDialog('splitHistory')} deviceAccounts={directory.accounts}
       visible={dialog?.type === 'history'} onSpend={openSpend}
       onClose={() => { setHistoryOpen(false); closeDialog(); }} />}
     {dialog?.type === 'analytics' && <Analytics userId={userId} chart={settings.chart} revision={cloudVersion}
@@ -760,7 +748,8 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       </>}
     </Dialog>}
     {dialog?.type === 'finances' && <Dialog title="Finances" onClose={closeDialog}>
-      <NavRow title="Monthly budget" icon="bullseye-arrow" onPress={() => openDialog('budget')} />
+      <NavRow title="Payment options" icon="wallet-outline" onPress={() => openDialog('options')} />
+      <NavRow title="Monthly budget"  icon="bullseye-arrow" onPress={() => openDialog('budget')} />
       <NavRow title="Splits & repayments" icon="account-group-outline" onPress={showSplits} />
       {userId ? <>
         <NavRow title="Monthly recap & income" icon="calendar-month-outline" onPress={() => openDialog('finance')} />
@@ -772,22 +761,22 @@ function Ledger({ session, incomingInvite, clearInvite }) {
         <Button title="Sign in" onPress={() => openDialog('signIn')} />
       </>}
     </Dialog>}
+    {dialog?.type === 'options' && !userId && <DeviceOptions onClose={closeDialog} />}
     {dialog?.type === 'account' && <Account session={session} onClose={closeDialog} />}
-    {['money','transfer'].includes(dialog?.type) && session && <MoneyScreen transfer={dialog.type === 'transfer'} userId={userId} onClose={closeDialog} />}
+    {['money','options','transfer'].includes(dialog?.type) && session && <MoneyScreen optionsOnly={dialog.type === 'options'} transfer={dialog.type === 'transfer'} userId={userId} onClose={closeDialog} />}
     {['finance', 'profile', 'income', 'worth'].includes(dialog?.type) && session && <FinanceTools userId={userId}
       initialTab={dialog.type === 'profile' ? 'UPI' : dialog.type === 'worth' ? 'Net worth' : 'Budget'} addIncome={dialog.type === 'income'}
       onClose={closeDialog} />}
     {dialog?.type === 'quick' && <QuickAdd userId={userId} initialMode={dialog.mode} group={dialog.group} onCreated={onCreated} preset={dialog.preset}
-      deviceItems={userId ? [] : available} deviceGroups={deviceGroups} onClose={closeDialog} onSaved={mode => { setTab(mode === 'Personal' ? 'Home' : 'Split'); refreshCloud(); }} onLocal={saveQuickLocal} />}
-    {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={deviceGroups} onClose={closeDialog}
+      deviceItems={userId ? [] : available} initialPerson={dialog.person} onClose={closeDialog} onSaved={mode => { if (mode === 'Personal') setPersonId(null); setTab(mode === 'Personal' ? 'Home' : 'Split'); refreshCloud(); }} onLocal={saveQuickLocal} />}
+    {dialog?.type === 'splitHistory' && <SplitHistory userId={userId} groups={group ? [group] : deviceGroups} groupId={group?.id} onClose={() => openDialog('history')}
       onChanged={items => { if (items) setGroups(items); else refreshCloud(); }}
       onSpend={row => setDialog({ type: 'spend', row })} />}
     {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={returnFromSpend}
       onEdit={edit => setDialog({ type: 'editExpense', ...edit })}
       onOpenGroup={dialog.row.groupTotal && !dialog.row.fromHistory && !historyOpen ? undefined : () => {
         setHistoryOpen(false);
-        if (userId) setDialog({ type: 'spendGroup', group: dialog.row.group });
-        else { setActive(dialog.row.group.id); closeDialog(); }
+        openGroup(directory.all.find(g => g.id === dialog.row.group.id) ?? dialog.row.group);
       }}
       onDelete={async () => {
         const { original, group } = dialog.row;
@@ -803,7 +792,6 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     {dialog?.type === 'spendGroup' && <CloudDetail onCreated={onCreated} userId={userId} group={dialog.group}
       onClose={() => { refreshCloud(); closeDialog(); }} />}
     {dialog?.type === 'editExpense' && <QuickAdd group={dialog.group} userId={userId} original={dialog.entry}
-      deviceGroups={deviceGroups}
       onConvert={async (...args) => setGroups(await convertGuestExpense(...args))}
       onGuestChange={async (entry, changes) => setGroups(await (dialog.group
         ? writeGuestEntry(dialog.group.id, changes, entry) : changeGuestPersonal(entry, changes)))}
@@ -824,16 +812,16 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       <Button title="Save profile" onPress={async()=>{try{const v=upiDraft.trim();if(v&&!/^[^@\s]+@[^@\s]+$/.test(v))throw new UserError('Enter a UPI ID such as name@bank.');
         await AsyncStorage.setItem('split-dog-device-upi',v);setGuestUpi(v);setDialog(null);}catch(e){setProfileError(userMessage(e, 'profile'));}}}/>
     </Dialog>}
-    {dialog?.type === 'group' && <GroupForm onClose={() => setDialog(null)} onSave={async item => {
-      if(!session){await addLocal(item, true);return;}
-      const client=await clientForAccount(session.user.id);
-      const {error}=await client.rpc('import_device_ledger',{p_ledger:item,p_self:item.members[0].id});
-      if(error)throw error;
-      refreshCloud();setTab('Split');setDialog(null);
-    }} />}
+    {['group','person','rename'].includes(dialog?.type) && <DirectoryDialog type={dialog.type} group={group}
+      onClose={closeDialog} onSaved={value => {
+        if (dialog.type === 'group') {
+          setPersonId(null); setTab('Split'); setActive(userId ? null : value);
+        }
+        closeDialog();
+      }} />}
     {dialog?.type === 'payment' && <PaymentForm upi={guestUpi} group={group} payment={dialog.payment} onClose={() => setDialog(null)} onSave={saveEntry} />}
   </SafeAreaView>
-  </RequireCategory.Provider>;
+  </RequireCategory.Provider></Directory.Provider>;
 }
 
 class ScreenRecovery extends React.Component {

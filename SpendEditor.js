@@ -111,7 +111,7 @@ function Keypad({ onKey }) {
 
 export function SpendEditor({ userId, deviceItems, editing, mode, onMode, amount, setAmount,
   description, setDescription, date, setDate, category, setCategory, detailsLabel,
-  sheet, openSheet, panel, doneDisabled, onDone, children, deleteAction, onClose, onSave, saveLabel, busy, error }) {
+  sheet, openSheet, panel, hideDone, doneDisabled, onDone, children, deleteAction, onClose, onSave, saveLabel, busy, error }) {
   const required = useContext(RequireCategory);
   const [typing, setTyping] = useState(false);
   const [compact, setCompact] = useState(false);
@@ -209,7 +209,7 @@ export function SpendEditor({ userId, deviceItems, editing, mode, onMode, amount
               </>}
               {panel}
             </ScrollView>
-            {sheet !== 'Spend date' && <Button title="Done" disabled={doneDisabled} onPress={() => { onDone?.(); dismiss(); }} />}
+            {!hideDone && sheet !== 'Spend date' && <Button title="Done" disabled={doneDisabled} onPress={() => { onDone?.(); dismiss(); }} />}
           </View>
         </View>}
       </KeyboardAvoidingView>

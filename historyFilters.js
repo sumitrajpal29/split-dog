@@ -48,6 +48,19 @@ export function deviceHistoryRows(items) {
   }).sort(newestFirst);
 }
 
+// Membership alone doesn't imply participation in every bill of a group.
+export function personHistory(rows, person) {
+  if (!person) return rows;
+  const members = new Map(person.ledgers.map(({ group, member }) => [group.id, member]));
+  return rows.filter(({ original, group, repayment }) => {
+    const id = members.get(group?.id);
+    if (!id) return false;
+    if (repayment) return (original.from_member_id ?? original.from) === id || (original.to_member_id ?? original.to) === id;
+    return (original.payer_id ?? original.payer) === id ||
+      (original.expense_shares ?? original.shares).some(s => (s.member_id ?? s.member) === id);
+  });
+}
+
 export function filterHistory(rows, { query = '', type, start, end, category, account }) {
   const term = query.trim().toLowerCase();
   const units = parseMoney(term.replace(/^₹\s*/, '').replaceAll(',', ''));
@@ -65,12 +78,12 @@ export function filterHistory(rows, { query = '', type, start, end, category, ac
   });
 }
 
-const groupFields = 'group_id,groups(name,created_by,group_members(id,user_id,display_name))';
+const groupFields = 'group_id,groups(name,kind,created_by,group_members(id,user_id,display_name))';
 const common = 'id,amount_paise,created_at';
 const spend = common + ',description,spent_on,updated_at';
 const fields = {
   personal_expenses: spend + ',category,payment_medium,mood,account_id',
-  expenses: spend + ',' + groupFields + ',payer_id,expense_shares(member_id,amount_paise),shared_expense_notes(category),split_funding(account_id)',
+  expenses: spend + ',' + groupFields + ',payer_id,expense_shares(member_id,amount_paise),shared_expense_notes(category,payment_medium,mood),split_funding(account_id)',
   repayments: common + ',' + groupFields + ',from_member_id,to_member_id,repayment_funding(account_id)',
 };
 
@@ -78,19 +91,21 @@ function cloudRow(entry, userId) {
   if (!entry.group_id) return { ...personalRow(entry), accountId: entry.account_id };
   const { name, created_by, group_members } = entry.groups;
   const members = group_members.map(m => ({ ...m, name: m.display_name }));
-  const group = { id: entry.group_id, name, creator: created_by, members, self: members.find(m => m.user_id === userId)?.id };
+  const group = { id: entry.group_id, name, kind: entry.groups.kind, creator: created_by, members, self: members.find(m => m.user_id === userId)?.id };
   return groupRow(group, entry, !!entry.from_member_id);
 }
 
 // Each source is independently ordered and paged. Keep unconsumed items for
 // the next merge, including entries from a day spanning multiple pages.
-export async function historyPage(client, userId, cursor = {}, signal, { type, start, end } = {}) {
+export async function historyPage(client, userId, cursor = {}, signal, { type, start, end, splitsOnly, groupId } = {}) {
   const source = { Personal: 'personal_expenses', Splits: 'expenses', Repayments: 'repayments' }[type];
-  const tables = source ? [source] : Object.keys(fields);
+  const tables = (source ? [source] : Object.keys(fields)).filter(table =>
+    !(splitsOnly || groupId) || table !== 'personal_expenses');
   const streams = await Promise.all(tables.map(async table => {
     const prior = cursor[table] ?? { offset: 0, rows: [], done: false };
     if (prior.done || prior.rows.length >= historyPageSize) return [table, prior];
     let query = client.from(table).select(fields[table]);
+    if (groupId) query = query.eq('group_id', groupId);
     if (table === 'personal_expenses') query = query.eq('owner_id', userId);
     if (table === 'expenses') query = query.eq('shared_expense_notes.owner_id', userId).eq('split_funding.owner_id', userId);
     if (table === 'repayments') query = query.eq('repayment_funding.owner_id', userId);

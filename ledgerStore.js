@@ -30,14 +30,14 @@ export function listPersonalExpenses(client, userId, cursor) {
 
 export function listRecentSpends(client, userId) {
   return dataFrom(client.from('personal_expenses').select('description,amount_paise,category')
-    .eq('owner_id', userId).order('spent_on', { ascending: false })
-    .order('created_at', { ascending: false }).limit(pageSize));
+    .eq('owner_id', userId).order('created_at', { ascending: false })
+    .order('id', { ascending: false }).limit(pageSize));
 }
 
 export async function spendingPage(client, userId, before) {
   const personal = () => client.from('personal_expenses').select(personalFields).eq('owner_id', userId);
   const shared = () => client.from('expenses')
-    .select('id,description,group_id,spent_on,updated_at,amount_paise,groups(name,created_by),shared_expense_notes(category),expense_shares!inner(amount_paise,group_members!inner(user_id))')
+    .select('id,description,group_id,spent_on,updated_at,amount_paise,groups(name,created_by,kind),shared_expense_notes(category,payment_medium,mood),expense_shares!inner(amount_paise,group_members!inner(user_id))')
     .eq('expense_shares.group_members.user_id', userId).gt('expense_shares.amount_paise', 0)
     .eq('shared_expense_notes.owner_id', userId);
 
@@ -71,7 +71,7 @@ export async function spendingPage(client, userId, before) {
 // The feed contains only the viewer's share. Editing needs every participant.
 export async function splitForEdit(client, group, original) {
   const [entry, members] = await Promise.all([
-    dataFrom(client.from('expenses').select(groupFields + ',shared_expense_notes(category,payment_medium,mood)').eq('group_id', group.id).eq('id', original.id).single()),
+    dataFrom(client.from('expenses').select(groupFields + ',shared_expense_notes(category,payment_medium,mood),split_funding(account_id)').eq('group_id', group.id).eq('id', original.id).single()),
     dataFrom(client.from('group_members').select('id,user_id,display_name').eq('group_id', group.id)),
   ]);
   return { entry, group: { ...group, members: members.map(m => ({ ...m, name: m.display_name })) } };
@@ -83,7 +83,7 @@ export function listGroups(client) {
 }
 
 export function listGroupExpenses(client, groupId, cursor) {
-  return page(client.from('expenses').select(groupFields + ',shared_expense_notes(category)').eq('group_id', groupId), 'spent_on', cursor);
+  return page(client.from('expenses').select(groupFields + ',shared_expense_notes(category,payment_medium,mood),split_funding(account_id)').eq('group_id', groupId), 'spent_on', cursor);
 }
 
 export function listRepayments(client, groupId, cursor) {
@@ -174,8 +174,9 @@ export function deleteGroupExpense(client, groupId, entry) {
   }));
 }
 
-export function splitHistory(client, before) {
+export function splitHistory(client, before, groupId) {
   let query = client.from('split_history').select('*,groups(name)').order('id', { ascending: false }).limit(30);
+  if (groupId) query = query.eq('group_id', groupId);
   if (before) query = query.lt('id', before);
   return dataFrom(query);
 }
@@ -198,7 +199,7 @@ export async function categoryExpenses(client, userId, { start, end }, category)
       return category == null ? query.is('category', null) : query.eq('category', category);
     }),
     collect(() => client.from('expenses')
-      .select('id,description,spent_on,updated_at,amount_paise,group_id,groups(name,created_by),expense_shares!inner(amount_paise,group_members!inner(user_id)),shared_expense_notes(category)')
+      .select('id,description,spent_on,updated_at,amount_paise,group_id,groups(name,created_by,kind),expense_shares!inner(amount_paise,group_members!inner(user_id)),shared_expense_notes(category,payment_medium,mood)')
       .eq('expense_shares.group_members.user_id', userId)
       .eq('shared_expense_notes.owner_id', userId)),
     category === 'loan_charges' ? collect(() => client.from('loan_installments')
@@ -223,13 +224,13 @@ export function savePrivateDetails(client, userId, groupId, expenseId, details) 
 }
 
 export function convertPurchase(client, original, entry, groupId, members, self, details, account) {
-  return dataFrom(client.rpc('convert_personal_expense', {
+  return dataFrom(client.rpc(!groupId && members.some(m => m.personId) ? 'convert_direct_split' : 'convert_personal_expense', {
     p_id: original.id, p_version: original.updated_at,
     p_split: {
       ...details, group_id: groupId, self, payer_id: entry.payer, description: entry.description,
       amount: entry.amount, day: entry.spentOn, method: entry.mode.toLowerCase(),
       account_id: entry.payer === self ? account : null,
-      members: groupId ? null : members.map(m => ({ id: m.id, display_name: m.name })),
+      members: groupId ? null : members.map(m => ({ id: m.id, display_name: m.name, ...(m.personId && { person_id: m.personId }) })),
       shares: entry.shares.map(s => ({ member_id: s.member, amount_paise: s.amount,
         percentage_basis_points: entry.mode === 'Percent' ? parseMoney(entry.values[s.member]) : null })),
     },

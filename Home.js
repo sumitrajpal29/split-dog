@@ -10,7 +10,7 @@ import { Button, colors, Dialog, Field, Icon, IconButton, money, styles } from '
 const { green, ink, accent, wash, outline } = colors;
 const rupees = value => value == null ? '—' : money(value).replace(/\.00$/, '');
 const shortcuts = [
-  ['analytics', 'chart-bar', 'Analytics'], ['history', 'history', 'History'],
+  ['analytics', 'chart-bar', 'Analytics'], ['splits', 'account-group-outline', 'Splits'],
   ['finances', 'wallet-outline', 'Finances'], ['settings', 'cog-outline', 'Settings'],
 ];
 const icons = {
@@ -33,7 +33,7 @@ function RecentRow({ row, onPress, format, now }) {
     <View style={[s.square, { backgroundColor }]}><Icon name={name} size={20} color={color} /></View>
     <View style={styles.flex}>
       <Text style={styles.label} numberOfLines={1}>{row.description}</Text>
-      <Text style={styles.small} numberOfLines={1}>{[row.group?.name ?? categoryLabel(row.category), day].filter(Boolean).join(' · ')}</Text>
+      <Text style={styles.small} numberOfLines={1}>{[row.group?.kind === 'one_off' ? 'Direct split' : row.group?.name ?? categoryLabel(row.category), day].filter(Boolean).join(' · ')}</Text>
     </View>
     <View style={styles.trailing}>
       <Text style={styles.label}>{format(row.amount)}</Text>
@@ -42,20 +42,21 @@ function RecentRow({ row, onPress, format, now }) {
   </Pressable>;
 }
 
-export function AppHeader({ session, onAccount, onBack, title }) {
+export function AppHeader({ session, onAccount, onBack, onHistory, title }) {
   const user = session?.user;
   const profile = user?.user_metadata?.full_name || user?.email || 'Account';
   const initials = String(profile).trim().split(/\s+/).slice(0, 2).map(v => v[0]).join('').toUpperCase();
   return <View style={[s.width, styles.row, s.header]}>
     <View style={[s.inline, styles.flex]}>
       {onBack ? <IconButton icon="arrow-left" label="Back" onPress={onBack} /> : <Icon name="dog" size={31} />}
-      <Text accessibilityRole="header" style={styles.brand} numberOfLines={1}>{title}</Text>
+      <Text accessibilityRole="header" style={[styles.brand, { flexShrink: 1 }]} numberOfLines={1}>{title}</Text>
     </View>
+    {onHistory ? <IconButton label="History" icon="history" onPress={onHistory} /> :
     <Pressable accessibilityRole="button" accessibilityLabel={user ? 'Account and sync' : 'Sign in'} onPress={onAccount}
       style={({ pressed }) => [s.inline, s.hit, pressed && styles.pressed]}>
       {!user && <Text style={s.link}>Sign in</Text>}
       <View style={s.avatar}>{user ? <Text style={s.link}>{initials}</Text> : <Icon name="account-outline" size={21} />}</View>
-    </Pressable>
+    </Pressable>}
   </View>;
 }
 
@@ -137,7 +138,7 @@ export function Dashboard({ userId, items, month, selectMonth, revision, active,
   const sections = {
     splits: <Pressable accessibilityRole="button" onPress={onSplits}
       style={({ pressed }) => [s.balances, pressed && styles.pressed]}>
-      <View style={s.splitIcon}><Icon name="account-group-outline" /><Text style={s.link}>Splits</Text></View>
+      <View style={s.splitIcon}><Icon name="account-group-outline" /></View>
       <View style={styles.flex}><Text style={styles.small}>You owe</Text><Text style={styles.label} numberOfLines={1} adjustsFontSizeToFit>{format(data.owe)}</Text></View>
       <View style={styles.flex}><Text style={styles.small}>You’re owed</Text><Text style={styles.label} numberOfLines={1} adjustsFontSizeToFit>{format(data.owed)}</Text></View>
       <Icon name="chevron-right" size={19} />
@@ -145,8 +146,8 @@ export function Dashboard({ userId, items, month, selectMonth, revision, active,
     recent: <View>
       <View style={styles.row}>
         <Text style={styles.section}>Recent spending</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="View all spending" onPress={() => open('history')} style={[s.inline, s.hit]}>
-          <Text style={s.link}>View all</Text><Icon name="chevron-right" size={16} />
+        <Pressable accessibilityRole="button" accessibilityLabel="Spending breakdown" onPress={() => open('analytics')} style={[s.inline, s.hit]}>
+          <Text style={s.link}>Breakdown</Text><Icon name="chevron-right" size={16} />
         </Pressable>
       </View>
       {recent.map(row => <RecentRow key={(row.group?.id ?? 'personal') + ':' + row.id}
@@ -174,7 +175,7 @@ export function Dashboard({ userId, items, month, selectMonth, revision, active,
     <SpendingCard {...{ data, month, selectMonth, open, format, privacy, now }} onPrivacy={() => update({ privacy: !privacy })} />
     <View style={s.shortcuts}>
       {shortcuts.map(([key, icon, title]) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={title}
-        onPress={() => open(key, key === 'analytics' && month !== now.slice(0, 7) ? { month } : {})}
+        onPress={() => key === 'splits' ? onSplits() : open(key, key === 'analytics' && month !== now.slice(0, 7) ? { month } : {})}
         style={({ pressed }) => [s.shortcut, pressed && styles.pressed]}>
         <View style={s.square}><Icon name={icon} size={23} /></View>
         <Text style={s.shortcutLabel}>{title}</Text>

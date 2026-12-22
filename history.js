@@ -8,6 +8,13 @@ function snapshot(group, entry) {
 }
 
 export function logChange(group, before, after) {
+  // Editing private fields doesn't create a shared change or invalidate Undo.
+  if (before && after && same(snapshot(group, before), snapshot(group, after)) &&
+      same(before.values, after.values)) {
+    const history = group.history ?? [];
+    const latest = history.find(h => h.expense_id === before.id);
+    return history.map(h => h === latest && same(h.after, before) ? { ...h, after } : h);
+  }
   const event = { actor: 'This device', happened_at: Date.now(),
     expense_id: (after ?? before).id, before, after,
     action: !after ? 'deleted' : before ? 'edited' : 'added',

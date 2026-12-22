@@ -37,7 +37,7 @@ export function recentSpends(items, owner) {
     if (seen.has(key)) continue;
     seen.add(key);
     result.push({ description, amount, category: row.category ?? '' });
-    if (result.length === 3) break;
+    if (result.length === 30) break;
   }
   return result;
 }

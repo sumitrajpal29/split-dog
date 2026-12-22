@@ -10,16 +10,37 @@ export function splitAmount(total, mode, members, values) {
   if (!Number.isSafeInteger(total) || total <= 0 || !members.length) {
     throw new UserError('Enter a positive amount and select at least one person.');
   }
+  const { shares, error } = previewSplit(total, mode, members, values);
+  if (error) throw new UserError(error);
+  return shares;
+}
+
+// Equal and percentage splits can be configured before entering the bill.
+// Saving always requires a positive total, even if the split is ready.
+export function previewSplit(total, mode, members, values) {
+  if (!members.length) return { error: 'Choose at least one person.' };
+  const hasTotal = Number.isSafeInteger(total) && total > 0;
   if (mode === 'Equal') {
+    if (!hasTotal) return {};
     const base = Math.floor(total / members.length);
-    return members.map((member, index) => ({ member, amount: base + Number(index < total % members.length) }));
+    return { shares: members.map((member, index) => ({ member, amount: base + Number(index < total % members.length) })) };
   }
-  const parts = members.map(member => parseMoney(values[member] ?? ''));
+  if (mode === 'Exact' && !hasTotal) return { error: 'Enter the expense amount before setting exact shares.' };
+  const inputs = members.map(id => String(values[id] ?? '').trim());
+  if (inputs.includes('')) {
+    return { error: mode === 'Exact' ? 'Enter an amount for each person.' : 'Enter a percentage for each person.' };
+  }
+  const parts = inputs.map(parseMoney);
+  if (parts.some(part => !Number.isSafeInteger(part))) {
+    return { error: 'Use non-negative numbers with up to two decimal places.' };
+  }
   const target = mode === 'Exact' ? total : 10000;
-  if (parts.some(part => !Number.isSafeInteger(part)) || parts.reduce((sum, part) => sum + part, 0) !== target) {
-    throw new UserError(mode === 'Exact' ? 'Shares must add up to the expense amount.' : 'Percentages must add up to 100%.');
+  const difference = target - parts.reduce((sum, part) => sum + part, 0);
+  if (difference !== 0) {
+    return { difference, error: mode === 'Exact' ? 'Shares must add up to the expense amount.' : 'Percentages must add up to 100%.' };
   }
-  if (mode === 'Exact') return members.map((member, index) => ({ member, amount: parts[index] }));
+  if (mode === 'Exact') return { shares: members.map((member, index) => ({ member, amount: parts[index] })) };
+  if (!hasTotal) return {};
 
   const ranked = members.map((member, index) => {
     const product = BigInt(total) * BigInt(parts[index]);
@@ -28,7 +49,7 @@ export function splitAmount(total, mode, members, values) {
   const remaining = total - ranked.reduce((sum, share) => sum + share.amount, 0);
   const winners = new Set([...ranked].sort((a, b) => b.remainder - a.remainder || a.index - b.index)
     .slice(0, remaining).map(share => share.member));
-  return ranked.map(({ member, amount }) => ({ member, amount: amount + Number(winners.has(member)) }));
+  return { shares: ranked.map(({ member, amount }) => ({ member, amount: amount + Number(winners.has(member)) })) };
 }
 
 export function balancesFor(group) {

@@ -37,20 +37,25 @@ recent spending show the latest activity across months.
 ## Add a spend
 
 Tap **+** in the bottom-right corner and enter an amount and a description.
-Hold **+** for other actions, including creating a group. Tap a recent
-personal spend to reuse its description, amount and category. You can edit
-all three before saving. The calendar starts on **Today** for new spends.
+Hold **+** for other actions, including creating a group. Swipe across recent
+personal spends or use the desktop arrows to browse up to 30 distinct purchases.
+Tap one to reuse its description, amount and category. You can edit all three
+before saving. The calendar starts on **Today** for new spends.
 Tap it to choose **Yesterday** or another date. **More** holds private details
 and payment accounts when available.
 
 In **Split**, choose people or an existing group. Tap the payer or split
 summary to change who paid, who shares the expense and how to divide it.
+For **Percent** or **Exact**, enter a value for every selected person, including
+zero if needed. **Done** becomes available when percentages total 100% or
+exact shares match the bill.
 
 After saving, use **Undo** to remove the new expense. Pending cloud saves
 stay on this device for retry and skip the Undo shortcut. Tap the
 sync status to retry.
 
-Categories are optional by default. Turn on **Settings → Require a
+Categories are optional by default. Expenses without one appear under **Others**.
+Turn on **Settings → Require a
 category** to require one when adding or editing personal and split expenses.
 The preference is stored separately for each account and guest mode on this
 device. Existing expenses are unchanged until edited.

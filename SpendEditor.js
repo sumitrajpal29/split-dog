@@ -1,7 +1,7 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
   Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView,
-  StyleSheet, Text, TextInput, View,
+  StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CategoryField, RequireCategory } from './CategoryField';
@@ -14,6 +14,10 @@ import { Button, CloseButton, Icon, IconButton, colors, money, styles, today } f
 
 function RecentSpends({ userId, items, onPick, compact }) {
   const [recent, setRecent] = useState(() => userId ? [] : recentSpends(items));
+  const scroller = useRef(null);
+  const offset = useRef(0);
+  const [edge, setEdge] = useState('start');
+  const { width } = useWindowDimensions();
   useEffect(() => {
     if (!userId) return;
     let active = true;
@@ -23,13 +27,33 @@ function RecentSpends({ userId, items, onPick, compact }) {
     return () => { active = false; };
   }, [userId]);
   if (!recent.length) return null;
-  return <View style={[s.recents, compact && { marginTop: 4 }]} accessibilityLabel="Recent spends">
-    {recent.map(row => <Pressable key={row.description} accessibilityRole="button"
-      accessibilityLabel={'Repeat ' + row.description + ', ' + money(row.amount)}
-      onPress={() => onPick(row)} style={({ pressed }) => [s.recent, compact && { minHeight: 48, padding: 5 }, pressed && styles.pressed]}>
-      <Text numberOfLines={1} style={s.actionText}>{row.description}</Text>
-      <Text numberOfLines={1} adjustsFontSizeToFit style={styles.small}>{money(row.amount)}</Text>
-    </Pressable>)}
+  const scrollable = recent.length > 3;
+  const arrows = scrollable && Platform.OS === 'web' && width >= 700;
+  const gap = 8;
+  // Leave part of the next card in view on touch screens.
+  const rowWidth = Math.min(width, 480) - 32;
+  const cardWidth = arrows ? 108 : Math.floor((rowWidth - 32) / (rowWidth < 336 ? 2 : 3)) - gap;
+  function page(direction) {
+    scroller.current?.scrollTo({ x: Math.max(0, offset.current + direction * 2 * (cardWidth + gap)), animated: true });
+  }
+  const cards = recent.map(row => <Pressable key={row.description} accessibilityRole="button"
+    accessibilityLabel={'Repeat ' + row.description + ', ' + money(row.amount)}
+    onPress={() => onPick(row)} style={({ pressed }) => [s.recent, scrollable ? { width: cardWidth } : styles.flex,
+      compact && { minHeight: 48, padding: 5 }, pressed && styles.pressed]}>
+    <Text numberOfLines={1} style={[s.actionText, s.recentText]}>{row.description}</Text>
+    <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.small, s.recentText]}>{money(row.amount)}</Text>
+  </Pressable>);
+  return <View style={[s.recents, { gap, marginTop: compact ? 4 : 12 }]} accessibilityLabel="Recent spends">
+    {arrows && <IconButton icon="chevron-left" label="Newer spends" disabled={edge === 'start'} onPress={() => page(-1)} />}
+    {scrollable ? <ScrollView ref={scroller} horizontal showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap }} scrollEventThrottle={32}
+      onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+        offset.current = contentOffset.x;
+        setEdge(contentOffset.x <= 1 ? 'start' : contentOffset.x + layoutMeasurement.width >= contentSize.width - 1 ? 'end' : null);
+      }}>
+      {cards}
+    </ScrollView> : cards}
+    {arrows && <IconButton icon="chevron-right" label="Older spends" disabled={edge === 'end'} onPress={() => page(1)} />}
   </View>;
 }
 
@@ -87,7 +111,7 @@ function Keypad({ onKey }) {
 
 export function SpendEditor({ userId, deviceItems, editing, mode, onMode, amount, setAmount,
   description, setDescription, date, setDate, category, setCategory, detailsLabel,
-  sheet, openSheet, panel, children, deleteAction, onClose, onSave, saveLabel, busy, error }) {
+  sheet, openSheet, panel, doneDisabled, onDone, children, deleteAction, onClose, onSave, saveLabel, busy, error }) {
   const required = useContext(RequireCategory);
   const [typing, setTyping] = useState(false);
   const [compact, setCompact] = useState(false);
@@ -185,7 +209,7 @@ export function SpendEditor({ userId, deviceItems, editing, mode, onMode, amount
               </>}
               {panel}
             </ScrollView>
-            {sheet !== 'Spend date' && <Button title="Done" onPress={dismiss} />}
+            {sheet !== 'Spend date' && <Button title="Done" disabled={doneDisabled} onPress={() => { onDone?.(); dismiss(); }} />}
           </View>
         </View>}
       </KeyboardAvoidingView>
@@ -199,9 +223,10 @@ const s = StyleSheet.create({
   modes: { flexDirection: 'row', backgroundColor: colors.wash, borderRadius: 28, padding: 3, alignSelf: 'center' },
   mode: { flexDirection: 'row', minHeight: 44, paddingHorizontal: 16, alignItems: 'center', gap: 6, borderRadius: 26 },
   active: { backgroundColor: colors.accent },
-  recents: { flexDirection: 'row', gap: 7, marginTop: 12, marginHorizontal: 16, justifyContent: 'center' },
-  recent: { flex: 1, maxWidth: 148, alignItems: 'center', justifyContent: 'center', padding: 8, minHeight: 62,
+  recents: { flexDirection: 'row', marginHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
+  recent: { maxWidth: 148, alignItems: 'center', justifyContent: 'center', padding: 8, minHeight: 62,
     borderRadius: 14, backgroundColor: colors.wash },
+  recentText: { maxWidth: '100%' },
   main: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 12, gap: 4 },
   amountRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
   rupee: { color: colors.green, fontWeight: '500' },

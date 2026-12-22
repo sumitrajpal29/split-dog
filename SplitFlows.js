@@ -12,7 +12,7 @@ import { ActivityIndicator, AppState, Clipboard, Keyboard, Pressable, Text, View
 import { enqueueExpense, flushExpenses, pendingExpenses, watchPendingExpenses } from './expenseQueue';
 import { supabase } from './supabaseClient';
 import { invitationLink } from './invitations';
-import { parseMoney, splitAmount, suggestPayments } from './ledger';
+import { parseMoney, previewSplit, splitAmount, suggestPayments } from './ledger';
 import { convertPurchase, splitForEdit, savePrivateDetails, deleteGroupExpense, deletePersonalExpense, savePersonalExpense, splitHistory, listGroups, listGroupExpenses, listRepayments, readGroupBalances, saveGroupExpense, watchLedger } from './ledgerStore';
 import { Icon, IconButton, money, moneyId, today, Button, Chips, Dialog, Field, styles } from './ui';
 
@@ -88,10 +88,14 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   });
   const [date,setDate] = useState(() => original?.spent_on ?? original?.spentOn ?? (deviceDate(original?.createdAt) || today()));
   const [names,setNames] = useState('');
-  const [method,setMethod] = useState(original?.mode ?? (original?.split_method?({equal:'Equal',percent:'Percent',exact:'Exact'})[original.split_method]:'Equal'));
-  const [values,setValues] = useState(()=>original?.values ?? Object.fromEntries((original?.expense_shares??[]).map(s=>[s.member_id,
-    ((original.split_method==='percent'?s.percentage_basis_points:s.amount_paise)/100).toFixed(2)])));
-  const [included,setIncluded]=useState(original?.shares?.map(s => s.member) ?? original?.expense_shares?.map(s=>s.member_id) ?? null);
+  const [allocation, setAllocation] = useState(() => ({
+    method: original?.mode ?? ({ percent: 'Percent', exact: 'Exact' })[original?.split_method] ?? 'Equal',
+    values: original?.values ?? Object.fromEntries((original?.expense_shares ?? []).map(s => [s.member_id,
+      ((original.split_method === 'percent' ? s.percentage_basis_points : s.amount_paise) / 100).toFixed(2)])),
+    included: original?.shares?.map(s => s.member) ?? original?.expense_shares?.map(s => s.member_id) ?? null,
+  }));
+  const [draft, setDraft] = useState(null);
+  const { method, values, included } = draft ?? allocation;
   const [savedGroups, groupWarning] = useChoices(group || personalOnly ? null : userId, 'groups');
   const [chosen,setChosen]=useState(null);
   const groupChoices = userId ? savedGroups : deviceGroups.filter(item => item.kind !== 'one_off');
@@ -125,8 +129,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   const paidBy = members.some(m => m.id===payer) ? payer : self;
   const total = parseMoney(amount);
   const participants=members.filter(m=>!included||included.includes(m.id));
-  let shares;
-  try { shares = splitAmount(total,method,participants.map(m=>m.id),values); } catch {}
+  const { shares, error: splitError, difference } = previewSplit(total, method, participants.map(m => m.id), values);
   const operation = useSave();
   const { error,busy,run } = operation;
   async function saveNotes(details) {
@@ -236,14 +239,14 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   function openSheet(title) {
     Keyboard.dismiss();
     operation.clearError();
+    setDraft(title === 'Split between' ? allocation : null);
     setSheet(title);
   }
   function chooseGroup(id) {
     if (chosen !== id) {
       setChosen(id);
-      setIncluded(null);
       setPayer(null);
-      setValues({});
+      setAllocation({ method, included: null, values: {} });
     }
     if (id) openSheet(null);
   }
@@ -256,6 +259,13 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   const payerName = memberChoices.find(m => m.id === paidBy)?.label;
   const who = selectedGroup?.name ?? (hasPeople ? people.join(', ') : 'Choose people or group');
   const breakdown = shares?.map((share, i) => participants[i].name + ' ' + money(share.amount)).join(' · ');
+  function splitHint() {
+    if (difference) {
+      const gap = method === 'Percent' ? Math.abs(difference) / 100 + '%' : money(Math.abs(difference));
+      return gap + (difference > 0 ? ' left to split.' : ' over the total.');
+    }
+    return splitError || breakdown || 'Enter an amount to see each share.';
+  }
   const panel = <>
     {sheet === 'Split with' && <>
       {groupWarning}
@@ -272,18 +282,17 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
       onSelect={id => { setPayer(id); openSheet(null); }} />}
     {sheet === 'Split between' && <>
       {selectedGroup && <Chips choices={memberChoices} selected={participants.map(m => m.id)}
-        onSelect={id => setIncluded(previous => {
-          const list = previous ?? members.map(m => m.id);
-          return list.includes(id) ? list.filter(v => v !== id) : [...list, id];
-        })} />}
+        onSelect={id => {
+          const list = included ?? members.map(m => m.id);
+          setDraft({ ...draft, included: list.includes(id) ? list.filter(v => v !== id) : [...list, id] });
+        }} />}
       <Text style={styles.label}>Split method</Text>
       <Chips choices={['Equal','Exact','Percent'].map(id => ({ id, label: id }))}
-        selected={[method]} onSelect={id => { if (id !== method) { setMethod(id); setValues({}); } }} />
+        selected={[method]} onSelect={id => { if (id !== method) setDraft({ ...draft, method: id, values: {} }); }} />
       {method !== 'Equal' && participants.map(m => <Field key={m.id} numeric
         label={m.name + (method === 'Exact' ? ' (₹)' : ' (%)')} value={values[m.id] ?? ''}
-        onChangeText={v => setValues({ ...values, [m.id]: v })} />)}
-      <Text style={styles.small}>{breakdown || (!participants.length ? 'Choose at least one person.'
-        : method === 'Percent' ? 'Percentages must total 100%.' : total > 0 ? 'Shares must total ' + money(total) + '.' : 'Enter an amount to see each share.')}</Text>
+        onChangeText={v => setDraft({ ...draft, values: { ...values, [m.id]: v } })} />)}
+      <Text accessibilityLiveRegion="polite" style={styles.small}>{splitHint()}</Text>
     </>}
     {sheet === 'Private details' && <>
       <Text style={styles.small}>Only you can see these details.</Text>
@@ -303,6 +312,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
     date={date} setDate={setDate} category={tags.category} setCategory={category => setTags({ ...tags, category })}
     detailsLabel={showDetails ? accountName || (tags.mood || tags.paymentMedium ? 'Details •' : 'More') : null}
     sheet={sheet} openSheet={openSheet} panel={panel} onClose={onClose} busy={busy} error={error}
+    doneDisabled={!!draft && !!splitError} onDone={() => { if (draft && !splitError) setAllocation(draft); }}
     saveLabel={converting ? 'Save as split' : original ? 'Save changes' : split ? 'Save split' : 'Save spend'}
     onSave={() => run(save)}
     deleteAction={original && !converting && <DeleteExpense operation={operation} entry={original} shared={!!group} onDelete={async () => {

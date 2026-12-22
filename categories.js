@@ -5,7 +5,7 @@ export function categoryKey(value) {
 }
 
 export function categoryLabel(key) {
-  return key ? key.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()) : 'Uncategorized';
+  return key?.trim() ? key.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()) : 'Others';
 }
 
 export function suggestions(value, recent) {

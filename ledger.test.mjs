@@ -305,3 +305,74 @@ test('common failures direct the user to the right recovery action', () => {
   assert.match(userMessage({name:'AbortError'}, 'payment'), /balance/);
   assert.match(userMessage({status:503}, 'convert'), /Personal and Split/);
 });
+
+import { amountKey, calendarDays, categorySettingKey, recentSpends, validateSpend } from './spendEntry.js';
+import { listRecentSpends } from './ledgerStore.js';
+
+test('quick entry always requires description and amount, but only requires a category by choice', () => {
+  const spend = { description: 'Tea', amount: '12.50', date: '2026-03-01', category: ' ' };
+  assert.doesNotThrow(() => validateSpend(spend));
+  for (const requireCategory of [false, true]) {
+    const input = { ...spend, requireCategory, category: 'food' };
+    assert.throws(() => validateSpend({ ...input, description: '  ' }), /description/);
+    for (const amount of ['', '0', '1.234', '10000000.01'])
+      assert.throws(() => validateSpend({ ...input, amount }), /amount|maximum/);
+    assert.throws(() => validateSpend({ ...input, date: '2026-02-29' }), /date/);
+    assert.doesNotThrow(() => validateSpend(input));
+  }
+  assert.throws(() => validateSpend({ ...spend, requireCategory: true }), /category/);
+  assert.equal(new Set([undefined, 'account-a', 'account-b'].map(categorySettingKey)).size, 3);
+});
+
+test('recent shortcuts select three distinct local purchases without copying dates or private notes', () => {
+  const spend = { kind: 'personal', spentOn: '2026-04-10', amount: 2100, mood: 'happy', accountId: 'a' };
+  const items = [
+    { ...spend, description: 'Tea' }, { ...spend, description: 'Train' }, { ...spend, description: 'Lunch' },
+    { ...spend, description: ' tea ', category: 'food', amount: 2550 },
+    { ...spend, description: 'Taxi', spentOn: '2025-01-01' },
+    { ...spend, description: 'Private', claimedBy: 'someone' },
+    { ...spend, description: 'Shared', kind: 'one_off' }, { kind: 'repayment' },
+  ];
+  assert.deepEqual(recentSpends(items), [
+    { description: 'tea', amount: 2550, category: 'food' },
+    { description: 'Lunch', amount: 2100, category: '' },
+    { description: 'Train', amount: 2100, category: '' },
+  ]);
+  assert.deepEqual(recentSpends([]), []);
+});
+
+test('synced shortcuts are bounded and scoped to the signed-in owner', async () => {
+  const query = {
+    from(table) { assert.equal(table, 'personal_expenses'); return this; },
+    select(fields) { assert.equal(fields, 'description,amount_paise,category'); return this; },
+    eq(field, id) { assert.deepEqual([field, id], ['owner_id', 'me']); this.owner = id; return this; },
+    order(field, options) { assert.equal(options.ascending, false); return this; },
+    limit(n) {
+      assert.equal(this.owner, 'me');
+      assert.ok(n <= 30);
+      return { data: [{ description: 'Train', amount_paise: '5050', category: 'transport' }] };
+    },
+  };
+  assert.deepEqual(recentSpends(await listRecentSpends(query, 'me'), 'me'),
+    [{ description: 'Train', amount: 5050, category: 'transport' }]);
+});
+
+test('numeric pad handles fractional rupees, leading zeroes and corrections', () => {
+  const type = value => [...value].reduce(amountKey, '');
+  assert.equal(type('.123'), '0.12');
+  assert.equal(type('00050.0.5'), '50.05');
+  assert.equal(amountKey('10.5', 'backspace'), '10.');
+  assert.equal(amountKey('', 'backspace'), '');
+  assert.equal(parseMoney(type('10000000.00')), 1000000000);
+});
+
+test('calendar aligns local day keys to weekdays including leap days and six-week months', () => {
+  const leap = calendarDays(periodRange('Monthly', '2024-02-29'));
+  assert.equal(leap[4], '2024-02-01');
+  assert.equal(leap.filter(Boolean).at(-1), '2024-02-29');
+  const month = calendarDays(periodRange('Monthly', '2025-03-01'));
+  assert.equal(month.length, 42);
+  assert.equal(month[6], '2025-03-01');
+  assert.equal(month[36], '2025-03-31');
+  assert.equal(month[37], null);
+});

@@ -9,6 +9,7 @@ const accent = '#d4ef91';
 const outline = '#dce1d8';
 const green = '#245543';
 const wash = '#e9efe6';
+export const colors = { ink, muted, paper, accent, outline, green, wash };
 export const money = amount => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount / 100);
 export const dateFor = timestamp => new Date(timestamp).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 

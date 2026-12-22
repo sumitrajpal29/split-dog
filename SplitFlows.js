@@ -2,11 +2,13 @@ import { UserError, userMessage } from './errors.js';
 import { deviceHistory } from './history';
 import { undoGuestHistory } from './guestStore';
 import { ExpenseDays } from './ExpenseDays';
-import { groupActivity } from './spending';
+import { deviceDate, groupActivity } from './spending';
 import { categoryLabel } from './categories';
-import { CategoryField, rememberCategory } from './CategoryField';
+import { SpendAction, SpendEditor } from './SpendEditor';
+import { validateSpend } from './spendEntry';
+import { RequireCategory, rememberCategory } from './CategoryField';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Clipboard, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Clipboard, Keyboard, Pressable, Text, View } from 'react-native';
 import { enqueueExpense, flushExpenses, pendingExpenses } from './expenseQueue';
 import { supabase } from './supabaseClient';
 import { invitationLink } from './invitations';
@@ -33,7 +35,7 @@ export function useSave() {
     catch (issue) { setError(userMessage(issue, action)); }
     finally { lock.current = false; setBusy(false); }
   }
-  return { busy, error, run };
+  return { busy, error, run, clearError: () => setError('') };
 }
 
 function TagFields({ tags, onChange }) {
@@ -73,27 +75,29 @@ function useChoices(userId, kind) {
   return [items, retry];
 }
 
-export function QuickAdd({ userId, group, original, onConvert, onPersonalChange, initialMode = 'Personal', deviceGroups = [], onLocal, onSaved, onClose }) {
+export function QuickAdd({ userId, group, original, onConvert, onGuestChange, personalOnly,
+  initialMode = 'Personal', deviceGroups = [], deviceItems = [], onLocal, onSaved, onClose }) {
+  const requireCategory = React.useContext(RequireCategory);
   const [mode, setMode] = useState(group ? 'Split' : initialMode);
   const converting = !!original && !group && mode === 'Split';
   const [confirming, setConfirming] = useState(false);
   const [description, setDescription] = useState(original?.description??'');
   const [amount, setAmount] = useState(original?((original.amount_paise ?? original.amount)/100).toFixed(2):'');
-  const [date,setDate] = useState(original?.spent_on??original?.spentOn??today());
+  const [date,setDate] = useState(() => original?.spent_on ?? original?.spentOn ?? (deviceDate(original?.createdAt) || today()));
   const [names,setNames] = useState('');
-  const [method,setMethod] = useState(original?.split_method?({equal:'Equal',percent:'Percent',exact:'Exact'})[original.split_method]:'Equal');
-  const [values,setValues] = useState(()=>Object.fromEntries((original?.expense_shares??[]).map(s=>[s.member_id,
+  const [method,setMethod] = useState(original?.mode ?? (original?.split_method?({equal:'Equal',percent:'Percent',exact:'Exact'})[original.split_method]:'Equal'));
+  const [values,setValues] = useState(()=>original?.values ?? Object.fromEntries((original?.expense_shares??[]).map(s=>[s.member_id,
     ((original.split_method==='percent'?s.percentage_basis_points:s.amount_paise)/100).toFixed(2)])));
-  const [included,setIncluded]=useState(original?.expense_shares?.map(s=>s.member_id)??null);
-  const [savedGroups, groupWarning] = useChoices(group ? null : userId, 'groups');
+  const [included,setIncluded]=useState(original?.shares?.map(s => s.member) ?? original?.expense_shares?.map(s=>s.member_id) ?? null);
+  const [savedGroups, groupWarning] = useChoices(group || personalOnly ? null : userId, 'groups');
   const [chosen,setChosen]=useState(null);
   const groupChoices = userId ? savedGroups : deviceGroups.filter(item => item.kind !== 'one_off');
   const named = groupChoices.find(item => item.id === chosen);
   const selectedGroup = group ?? (named?.group_members
     ? { ...named, members: named.group_members.map(member => ({ ...member, name: member.display_name })) }
     : named);
-  const [payer,setPayer] = useState(original?.payer_id??null);
-  const note = group ? original?.shared_expense_notes?.[0] : original;
+  const [payer,setPayer] = useState(original?.payer_id ?? original?.payer ?? null);
+  const note = group && userId ? original?.shared_expense_notes?.[0] : original;
   const [tags,setTags] = useState({
     category: note?.category ?? '', mood: note?.mood ?? '',
     paymentMedium: note?.payment_medium ?? note?.paymentMedium ?? '',
@@ -101,19 +105,20 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
   const sharedFields = JSON.stringify([description, amount, date, payer, method, included, values]);
   const initialFields = useRef(sharedFields);
   const savedTags = useRef(JSON.stringify(cleaned(tags)));
-  const [detail,setDetail] = useState(false);
+  const [sheet, setSheet] = useState(null);
   const [account,setAccount]=useState(original?.account_id ?? original?.accountId ?? null);
   const [accounts, accountWarning] = useChoices(userId, 'accounts');
   const [entryId] = useState(moneyId);
   const [groupId] = useState(moneyId);
   const ids = useRef(new Map());
   const people = ['You', ...names.split(',').map(v => v.trim()).filter(Boolean)];
-  const members = selectedGroup?.members ?? people.map(name => {
-    if (!ids.current.has(name)) ids.current.set(name,moneyId());
-    return { id: ids.current.get(name), name };
+  const members = selectedGroup?.members ?? people.map((name, index) => {
+    const key = JSON.stringify([name, people.indexOf(name) === index ? 0 : index]);
+    if (!ids.current.has(key)) ids.current.set(key,moneyId());
+    return { id: ids.current.get(key), name };
   });
   const self = userId && selectedGroup ? members.find(m => m.user_id === userId)?.id
-    : selectedGroup?.self ?? members[0].id;
+    : selectedGroup?.self ?? members[0]?.id;
   const paidBy = members.some(m => m.id===payer) ? payer : self;
   const total = parseMoney(amount);
   const participants=members.filter(m=>!included||included.includes(m.id));
@@ -130,11 +135,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
     return true;
   }
   async function save() {
-    if (!description.trim()) throw new UserError('Add a description so you can recognise this expense.');
-    if (!Number.isSafeInteger(total) || total <= 0) throw new UserError('Enter an amount greater than zero with up to two decimal places.');
-    if (total > 1000000000) throw new UserError('The maximum expense is ₹1,00,00,000. Check the amount.');
-    const parsed=new Date(date+'T00:00:00Z');
-    if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0,10)!==date) throw new UserError('Enter a valid date as YYYY-MM-DD.');
+    validateSpend({ description, amount, date, category: tags.category, requireCategory });
     const details=cleaned(tags);
     if (Object.values(details).some(v=>v && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(v))) throw new UserError('Use letters, digits, spaces or hyphens for private details.');
     if (mode==='Personal') {
@@ -142,7 +143,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
       if (original) {
         const changes = { ...entry, ...details, id: original.id };
         if (userId) await savePersonalExpense(supabase, userId, { ...changes, updatedAt: original.updated_at });
-        else await onPersonalChange(original, changes);
+        else await onGuestChange(original, changes);
         void rememberCategory(userId, details.category);
         onClose();
         return;
@@ -151,7 +152,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
       await enqueueExpense(userId,{mode,entry,details});
     } else {
       // A private-only edit must never rebalance a split or write group history.
-      if (group && original && sharedFields === initialFields.current) {
+      if (userId && group && original && sharedFields === initialFields.current) {
         await saveNotes(details);
         onClose();
         return;
@@ -162,7 +163,7 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
         throw new UserError('Use a different name for each person. You’re already included.');
       if (members.some(m => m.name.length > 100)) throw new UserError('Keep each name within 100 characters.');
       if (!participants.length) throw new UserError('Select at least one person under Split between.');
-      const entry={id:converting ? entryId : original?.id??entryId,updatedAt:original?.updated_at,kind:'expense',createdAt:Date.now(),description:description.trim(),spentOn:date,amount:total,
+      const entry={id:converting ? entryId : original?.id??entryId,updatedAt:original?.updated_at,kind:'expense',createdAt:original?.createdAt ?? Date.now(),description:description.trim(),spentOn:date,amount:total,
         payer:paidBy,mode:method,values,shares:splitAmount(total,method,participants.map(m=>m.id),values)};
       const ledger={id:groupId,name:entry.description,kind:'one_off',self,members,entries:[entry]};
       if (converting) {
@@ -176,7 +177,16 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
         onClose();
         return;
       }
-      if (!userId) { entry.category = details.category; await (selectedGroup ? onLocal(entry, selectedGroup.id) : onLocal(ledger)); void rememberCategory(null, details.category); return; }
+      if (!userId) {
+        entry.category = details.category;
+        if (original) {
+          await onGuestChange(original, { ...original, ...entry });
+          onClose();
+        } else if (selectedGroup) await onLocal(entry, selectedGroup.id);
+        else await onLocal(ledger);
+        void rememberCategory(null, details.category);
+        return;
+      }
       if (original) {
         const notesChanged = await saveNotes(details);
         try { await saveGroupExpense(supabase, group.id, entry); }
@@ -206,39 +216,97 @@ export function QuickAdd({ userId, group, original, onConvert, onPersonalChange,
     <Button title={busy ? 'Saving…' : 'Confirm split'} disabled={busy} onPress={() => run(save, 'convert')} />
     <Button secondary title="Back to edit" disabled={busy} onPress={() => setConfirming(false)} />
   </Dialog>;
-  return <Dialog title={original ? "Edit expense" : group?.name ?? (mode === 'Split' ? 'Add split' : 'Add expense')} onClose={()=>{if(!busy)onClose();}}>
-    {!group && <Chips choices={['Personal','Split'].map(id=>({id,label:id}))} selected={[mode]} onSelect={setMode} />}
-    <Field label="Amount (₹)" numeric value={amount} onChangeText={setAmount} />
-      <Field label="Description" value={description} onChangeText={setDescription} placeholder="Lunch" />
-      <Field label="Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
-      {mode === 'Split' && userId && <Text style={styles.small}>Only you can see your category and private details.</Text>}
-      <CategoryField userId={userId} value={tags.category} onChange={category => setTags({ ...tags, category })} />
-      {mode==='Split' && <>
-        {groupWarning}
-        {!group && !!groupChoices.length && <Chips choices={[{id:null,label:'With people'},...groupChoices.map(g=>({id:g.id,label:g.name}))]} selected={[chosen]} onSelect={id=>{setChosen(id);setIncluded(null);setPayer(null);}} />}
-        {!selectedGroup && <Field label="Split with" placeholder="Ravi, Ananya" maxLength={500} value={names} onChangeText={setNames} />}
-        <Text style={styles.label}>Paid by</Text>
-        <Chips choices={members.map(m=>({id:m.id,label:m.name}))} selected={[paidBy]} onSelect={setPayer} />
-        <Chips choices={['Equal','Exact','Percent'].map(id=>({id,label:id}))} selected={[method]} onSelect={setMethod} />
-        {selectedGroup && <><Text style={styles.label}>Split between</Text><Chips choices={members.map(m=>({id:m.id,label:m.name}))}
-          selected={participants.map(m=>m.id)} onSelect={id=>setIncluded(p=>{const list=p??members.map(m=>m.id);return list.includes(id)?list.filter(v=>v!==id):[...list,id];})}/></>}
-        {method!=='Equal' && participants.map(m=><Field key={m.id} numeric label={m.name+(method==='Exact'?' (₹)':' (%)')} value={values[m.id] ?? ''} onChangeText={v=>setValues({...values,[m.id]:v})} />)}
-        {shares && <Text style={styles.small}>{shares.map((s,i)=>participants[i].name+' '+money(s.amount)).join(' · ')}</Text>}
+  function openSheet(title) {
+    Keyboard.dismiss();
+    operation.clearError();
+    setSheet(title);
+  }
+  function chooseGroup(id) {
+    if (chosen !== id) {
+      setChosen(id);
+      setIncluded(null);
+      setPayer(null);
+      setValues({});
+    }
+    if (id) openSheet(null);
+  }
+  const split = mode === 'Split';
+  const canFund = !split || ((!original || converting) && paidBy === self);
+  const accountName = canFund && accounts.find(a => a.id === account)?.name;
+  const showDetails = !split || userId || converting;
+  const hasPeople = selectedGroup || members.length > 1;
+  const memberChoices = members.map(m => ({ id: m.id, label: m.id === self ? 'You' : m.name }));
+  const payerName = memberChoices.find(m => m.id === paidBy)?.label;
+  const who = selectedGroup?.name ?? (hasPeople ? people.join(', ') : 'Choose people or group');
+  const breakdown = shares?.map((share, i) => participants[i].name + ' ' + money(share.amount)).join(' · ');
+  const panel = <>
+    {sheet === 'Split with' && <>
+      {groupWarning}
+      {!!groupChoices.length && <Chips choices={[{ id: 'people', label: 'With people' },
+        ...groupChoices.map(g => ({ id: g.id, label: g.name }))]} selected={[chosen ?? 'people']}
+        onSelect={id => chooseGroup(id === 'people' ? null : id)} />}
+      {!selectedGroup && <>
+        <Field label="Split with" placeholder="Ravi, Ananya" maxLength={500} value={names}
+          onChangeText={setNames} autoFocus={!groupChoices.length} />
+        <Text style={styles.small}>Separate names with commas. You’re already included.</Text>
       </>}
-      {(mode==='Personal' || userId || converting) && <><Button title={detail?'Hide private details':'Add private details'} secondary onPress={()=>setDetail(!detail)} />
-        {detail && <><TagFields tags={tags} onChange={setTags} />
-          {(mode === 'Personal' || ((!original || converting) && paidBy === self)) && accountWarning}
-          {(mode==='Personal'||((!original || converting) && paidBy===self))&&accounts.length>0&&<><Text style={styles.label}>Payment account</Text>
-          <Chips choices={[{id:null,label:'Untracked'},...accounts.map(a=>({id:a.id,label:a.name}))]} selected={[account]} onSelect={setAccount}/></>}</>}</>}
-      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <Button title={busy?'Saving…':converting?'Save as split':original?'Save changes':!userId?'Save on this device':mode==='Personal'?'Save personal expense':'Save split'} disabled={busy} onPress={()=>run(save)} />
-    {original && !converting && <DeleteExpense operation={operation} entry={original} shared={!!group} onDelete={async () => {
-      if (group) await deleteGroupExpense(supabase, group.id, original);
-      else if (userId) await deletePersonalExpense(supabase, userId, original);
-      else await onPersonalChange(original, null);
+    </>}
+    {sheet === 'Paid by' && <Chips choices={memberChoices} selected={[paidBy]}
+      onSelect={id => { setPayer(id); openSheet(null); }} />}
+    {sheet === 'Split between' && <>
+      {selectedGroup && <Chips choices={memberChoices} selected={participants.map(m => m.id)}
+        onSelect={id => setIncluded(previous => {
+          const list = previous ?? members.map(m => m.id);
+          return list.includes(id) ? list.filter(v => v !== id) : [...list, id];
+        })} />}
+      <Text style={styles.label}>Split method</Text>
+      <Chips choices={['Equal','Exact','Percent'].map(id => ({ id, label: id }))}
+        selected={[method]} onSelect={id => { if (id !== method) { setMethod(id); setValues({}); } }} />
+      {method !== 'Equal' && participants.map(m => <Field key={m.id} numeric
+        label={m.name + (method === 'Exact' ? ' (₹)' : ' (%)')} value={values[m.id] ?? ''}
+        onChangeText={v => setValues({ ...values, [m.id]: v })} />)}
+      <Text style={styles.small}>{breakdown || (!participants.length ? 'Choose at least one person.'
+        : method === 'Percent' ? 'Percentages must total 100%.' : total > 0 ? 'Shares must total ' + money(total) + '.' : 'Enter an amount to see each share.')}</Text>
+    </>}
+    {sheet === 'Private details' && <>
+      <Text style={styles.small}>Only you can see these details.</Text>
+      {canFund && accountWarning}
+      {canFund && accounts.length > 0 && <>
+        <Text style={styles.label}>Payment account</Text>
+        <Chips choices={[{ id: 'none', label: 'Untracked' }, ...accounts.map(a => ({ id: a.id, label: a.name }))]}
+          selected={[account ?? 'none']} onSelect={id => setAccount(id === 'none' ? null : id)} />
+      </>}
+      <TagFields tags={tags} onChange={setTags} />
+    </>}
+  </>;
+  return <SpendEditor userId={userId} deviceItems={deviceItems} editing={!!original}
+    mode={mode} onMode={group || personalOnly ? null : next => { operation.clearError(); setMode(next); }}
+    amount={amount} setAmount={next => { operation.clearError(); setAmount(next); }}
+    description={description} setDescription={next => { operation.clearError(); setDescription(next); }}
+    date={date} setDate={setDate} category={tags.category} setCategory={category => setTags({ ...tags, category })}
+    detailsLabel={showDetails ? accountName || (tags.mood || tags.paymentMedium ? 'Details •' : 'More') : null}
+    sheet={sheet} openSheet={openSheet} panel={panel} onClose={onClose} busy={busy} error={error}
+    saveLabel={converting ? 'Save as split' : original ? 'Save changes' : split ? 'Save split' : 'Save spend'}
+    onSave={() => run(save)}
+    deleteAction={original && !converting && <DeleteExpense operation={operation} entry={original} shared={!!group} onDelete={async () => {
+      if (!userId) await onGuestChange(original, null);
+      else if (group) await deleteGroupExpense(supabase, group.id, original);
+      else await deletePersonalExpense(supabase, userId, original);
       onClose();
-    }} />}
-  </Dialog>;
+    }} />}>
+    {split && <>
+      {group ? <Text style={styles.label}>{group.name}</Text>
+        : <SpendAction icon="account-group-outline" title={who} selected dropdown
+          label={'Split with, ' + who} onPress={() => openSheet('Split with')} />}
+      {hasPeople && <>
+        <View style={styles.wrap}>
+          <SpendAction title={'Paid by ' + (payerName ?? '…')} dropdown onPress={() => openSheet('Paid by')} />
+          <SpendAction title={method + ' split · ' + participants.length} dropdown onPress={() => openSheet('Split between')} />
+        </View>
+        {!!breakdown && <Text numberOfLines={2} style={styles.small}>{breakdown}</Text>}
+      </>}
+    </>}
+  </SpendEditor>;
 }
 
 export function SplitSummary({ balances }) {

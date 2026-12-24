@@ -96,7 +96,9 @@ Apply the migrations in order. For projects that have inline receipts, pause
 before `receipt_cutover`. Copy each existing JPEG and a generated thumbnail
 to its reserved folder using a server-side worker, verify both files against
 their source bytes, then set `full_bytes`, `thumb_bytes` and `ready_at`.
-The final migration checks the object sizes before dropping the legacy column.
+The final migration checks both object sizes, clears verified inline copies
+and requires the legacy image column to stay empty. Older builds need a refresh
+to display or upload photos.
 Projects without existing receipts can apply all migrations together.
 
 Deploy the cleanup worker with `supabase functions deploy receipt-cleanup --no-verify-jwt`.

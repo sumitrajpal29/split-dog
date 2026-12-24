@@ -44,6 +44,19 @@ recent spending show the latest activity across months.
 - The account icon opens sign-in or account and sync settings. Without a
   Supabase configuration the app runs in guest mode.
 
+## Haptic feedback
+
+**Settings → Haptic feedback** is on by default and applies to guest mode and
+all accounts on this device. Hold **+** or switch between **Personal** and
+**Split** to try it. Saves, repayments and undo give a success pulse.
+Confirmed deletions use a single tap. A failed action gives error feedback.
+For queued expenses, success means saved on this device. Background sync is silent.
+
+Feedback depends on the device, browser and system settings. Expo uses the
+Vibration API where available and tries a fallback on touch devices such as
+iPhones. Some browsers may give a single tap or no feedback. All actions work
+without vibration. Rebuild custom native clients to include `expo-haptics`.
+
 ## Add a spend
 
 Tap **+** in the bottom-right corner and enter an amount and a description.

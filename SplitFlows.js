@@ -1,3 +1,4 @@
+import { Feedback } from './haptics';
 import { Directory } from './useSplitDirectory';
 import { ParticipantPicker, DirectoryDialog } from './SplitPeople';
 import { PrivateFields, moodLabel, accountLabel } from './PaymentOptions';
@@ -27,20 +28,30 @@ async function request(query) {
   return data;
 }
 
+// History reads and opening dialogs stay silent.
+const completionEffects = {
+  save: 'success', convert: 'success', payment: 'success', undo: 'success', remove: 'remove',
+};
+
 export function useSave() {
+  const feedback = React.useContext(Feedback);
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function run(operation, action = 'save') {
+  async function run(operation, action, effect = completionEffects[action]) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
     setError('');
-    try { await operation(); }
-    catch (issue) { setError(userMessage(issue, action)); }
-    finally { lock.current = false; setBusy(false); }
+    try {
+      await operation();
+      if (effect) feedback(effect);
+    } catch (issue) {
+      if (effect) feedback('error');
+      setError(userMessage(issue, action));
+    } finally { lock.current = false; setBusy(false); }
   }
-  return { busy, error, run, clearError: () => setError('') };
+  return { busy, error, run, feedback, clearError: () => setError('') };
 }
 
 function cleaned(tags) {
@@ -301,7 +312,11 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
     </>}
   </>;
   return <SpendEditor userId={userId} deviceItems={deviceItems} editing={!!original}
-    mode={mode} onMode={group || personalOnly ? null : next => { operation.clearError(); setMode(next); }}
+    mode={mode} onMode={group || personalOnly ? null : next => {
+      if (next !== mode) operation.feedback('selection');
+      operation.clearError();
+      setMode(next);
+    }}
     amount={amount} setAmount={next => { operation.clearError(); setAmount(next); }}
     description={description} setDescription={next => { operation.clearError(); setDescription(next); }}
     date={date} setDate={setDate} category={tags.category} setCategory={category => setTags({ ...tags, category })}
@@ -309,7 +324,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
     sheet={adding === 'group' ? 'New group' : adding ? 'New person' : sheet} openSheet={openSheet} panel={panel} onClose={onClose} busy={busy} error={error}
     hideDone={!!adding} doneDisabled={(!!draft && !!splitError) || (sheet === 'Split with' && !hasPeople)} onDone={() => { if (draft && !splitError) setAllocation(draft); }}
     saveLabel={converting ? 'Save as split' : original ? 'Save changes' : split ? 'Save split' : 'Save spend'}
-    onSave={() => run(save)}
+    onSave={() => run(save, 'save', converting ? 'selection' : undefined)}
     deleteAction={original && !converting && <DeleteExpense operation={operation} entry={original} shared={!!group} onDelete={async () => {
       if (!userId) await onGuestChange(original, null);
       else if (group) await deleteGroupExpense(supabase, group.id, original);
@@ -672,7 +687,7 @@ export function SplitHistory({ userId, groups, groupId, onClose, onChanged, onSp
         </Pressable>
         <View style={{ position: 'absolute', top: 12, right: 12 }}>
           <IconButton icon="undo-variant" label={'Undo · ' + (event.current_entry ?? event.previous).description} disabled={busy || superseded || event.action === 'restored'}
-            onPress={() => run(async () => setConfirm(event))} />
+            onPress={() => run(async () => setConfirm(event), 'open')} />
         </View>
       </View>;
     })}

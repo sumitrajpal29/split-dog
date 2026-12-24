@@ -17,8 +17,14 @@ Open the Expo project on Android or iPhone using a compatible Expo client or dev
 
 Home opens on the current month. Use the arrows or swipe the total to change
 months. Tap the total to open that month's analytics. Spending includes personal
-expenses, your share of splits and applicable loan charges. Split balances and
-recent spending show the latest activity across months.
+expenses, your share of splits and applicable loan charges. Split balances
+span all months.
+
+**Today’s spending** shows the latest 30 personal purchases and split shares
+dated today on your device, independent of the month selected above. Tap
+**Show all** for the full list grouped by date, newest first. **Load more**
+adds up to 30 spends at a time, continuing the same date if needed. Tap a
+spend to review, edit or delete it. Repayments stay in split history.
 
 - **Splits** lists named groups and people, most recent first. Tap a person
   for their net balance across direct bills and groups. Green means they owe
@@ -62,8 +68,11 @@ without vibration. Rebuild custom native clients to include `expo-haptics`.
 Tap **+** in the bottom-right corner and enter an amount and a description.
 Hold **+** for other actions, including creating a group. Swipe across recent
 personal spends or use the desktop arrows to browse up to 30 distinct purchases.
-Tap one to reuse its description, amount and category. You can edit all three
-before saving. The calendar starts on **Today** for new spends.
+Tap one to copy its description, amount, category, payment mode, payment
+account and mood into an editable draft. Choosing a different spend replaces
+those details, including any blank fields. Recurring suggestions also reuse
+the previous purchase’s details. The draft keeps its selected date, which
+defaults to **Today**.
 Tap it to choose **Yesterday** or another date. **More** holds private details
 and payment accounts when available.
 

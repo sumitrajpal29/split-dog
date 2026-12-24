@@ -94,13 +94,13 @@ export function useDashboard({ userId, items, month, revision, active = true }) 
       try {
         const data = await cloudDashboard(supabase, owner, month, now);
         if (!live) return;
-        const next = { ...empty, ...data, owner, month, loading: false };
+        const next = { ...empty, ...data, owner, month, now, loading: false };
         setSnapshot(next);
         // An optional comparison must not block the monthly summary.
         const insight = await cloudInsight(supabase, month, now, data.total).catch(() => null);
         if (live && insight) setSnapshot({ ...next, insight });
       } catch (issue) {
-        if (live) setSnapshot({ ...empty, owner, month, loading: false, error: userMessage(issue, 'spending') });
+        if (live) setSnapshot({ ...empty, owner, month, now, loading: false, error: userMessage(issue, 'spending') });
       }
     }
     void refresh();
@@ -108,6 +108,6 @@ export function useDashboard({ userId, items, month, revision, active = true }) 
   }, [owner, month, revision, now, event, attempt]);
 
   if (!userId) return { loading: false, error: '', balanceError: '', ...guest, retry };
-  const current = snapshot?.owner === userId && snapshot.month === month ? snapshot : empty;
+  const current = snapshot?.owner === userId && snapshot.month === month && snapshot.now === now ? snapshot : empty;
   return { ...current, ...balances, retry };
 }

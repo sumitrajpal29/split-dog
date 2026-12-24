@@ -112,9 +112,9 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   const [chosen, setChosen] = useState(null);
   const selectedGroup = group ?? directory.groups.find(item => item.id === chosen);
   const [payer,setPayer] = useState(original?.payer_id ?? original?.payer ?? null);
-  const note = group && userId ? original?.shared_expense_notes?.[0] : original;
+  const note = group && userId ? original?.shared_expense_notes?.[0] : original ?? preset;
   const [tags,setTags] = useState({
-    category: (original ? note?.category : preset?.category) ?? '', mood: note?.mood ?? '',
+    category: note?.category ?? '', mood: note?.mood ?? '',
     paymentMedium: note?.payment_medium ?? note?.paymentMedium ?? '',
   });
   const sharedFields = JSON.stringify([description, amount, date, payer, method, included, values]);
@@ -122,7 +122,14 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   const savedTags = useRef(JSON.stringify(cleaned(tags)));
   const [sheet, setSheet] = useState(null);
   const originalAccount = original?.split_funding?.[0]?.account_id ?? original?.account_id ?? original?.accountId ?? null;
-  const [account, setAccount] = useState(originalAccount);
+  const [account, setAccount] = useState(original ? originalAccount : preset?.accountId ?? null);
+  function repeat({ description, amount, category, paymentMedium, mood, accountId }) {
+    operation.clearError();
+    setDescription(description);
+    setAmount((amount / 100).toFixed(2).replace(/\.00$/, ''));
+    setTags({ category, paymentMedium, mood });
+    setAccount(accountId);
+  }
   const [cloudAccounts, accountWarning] = useAccounts(userId);
   const accounts = userId ? cloudAccounts : directory.accounts;
   const [entryId] = useState(moneyId);
@@ -311,7 +318,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
       <PrivateFields tags={tags} onChange={setTags} account={account} onAccount={setAccount} accounts={accounts} canFund={canFund} />
     </>}
   </>;
-  return <SpendEditor userId={userId} deviceItems={deviceItems} editing={!!original}
+  return <SpendEditor onRepeat={repeat} userId={userId} deviceItems={deviceItems} editing={!!original}
     mode={mode} onMode={group || personalOnly ? null : next => {
       if (next !== mode) operation.feedback('selection');
       operation.clearError();

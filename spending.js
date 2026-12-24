@@ -1,3 +1,10 @@
+export const spendingPageSize = 30;
+
+export function newestSpendFirst(a, b) {
+  const created = row => +new Date(row.original.created_at ?? row.original.createdAt ?? 0);
+  return (b.day || '').localeCompare(a.day || '') || created(b) - created(a);
+}
+
 export function spendingDays(rows) {
   const days = new Map();
   for (const row of rows) {
@@ -10,7 +17,7 @@ export function spendingDays(rows) {
 
 export function deviceSpending(items) {
   return items.flatMap(group => {
-    if (group.kind === 'personal') return [{ ...group, original: group, day: group.spentOn }];
+    if (group.kind === 'personal') return [{ ...group, original: group, day: group.spentOn ?? deviceDate(group.createdAt) }];
     if (!group.members) return [];
     const self = group.self ?? group.members[0]?.id;
     return group.entries.flatMap(entry => {

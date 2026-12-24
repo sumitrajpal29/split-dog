@@ -109,7 +109,7 @@ function Keypad({ onKey }) {
     </View>);
 }
 
-export function SpendEditor({ userId, deviceItems, editing, mode, onMode, amount, setAmount,
+export function SpendEditor({ onRepeat, userId, deviceItems, editing, mode, onMode, amount, setAmount,
   description, setDescription, date, setDate, category, setCategory, detailsLabel,
   sheet, openSheet, panel, hideDone, doneDisabled, onDone, children, deleteAction, onClose, onSave, saveLabel, busy, error }) {
   const required = useContext(RequireCategory);
@@ -128,12 +128,6 @@ export function SpendEditor({ userId, deviceItems, editing, mode, onMode, amount
   function back() {
     if (sheet) dismiss();
     else if (!busy) onClose();
-  }
-  function repeat(row) {
-    Keyboard.dismiss();
-    setDescription(row.description);
-    setAmount((row.amount / 100).toFixed(2).replace(/\.00$/, ''));
-    setCategory(row.category);
   }
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -163,7 +157,7 @@ export function SpendEditor({ userId, deviceItems, editing, mode, onMode, amount
             <View style={{ width: 46 }} />
           </View>
           {!compact && toggle}
-          {!editing && mode === 'Personal' && <RecentSpends userId={userId} items={deviceItems} onPick={repeat} compact={compact} />}
+          {!editing && mode === 'Personal' && <RecentSpends userId={userId} items={deviceItems} onPick={row => { Keyboard.dismiss(); onRepeat(row); }} compact={compact} />}
           <View style={[s.main, compact && { paddingVertical: 4, gap: 1 }]}>
             <View style={s.amountRow}>
               <Text style={[s.rupee, { fontSize: amountSize * 0.66 }]}>₹</Text>

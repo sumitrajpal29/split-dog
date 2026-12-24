@@ -8,6 +8,7 @@ import { deviceSpending, groupActivity } from './spending';
 import { RequireCategory } from './CategoryField';
 import { categorySettingKey } from './spendEntry';
 import { AppHeader, BudgetForm, CustomizeHome, Dashboard, FloatingAdd, NavRow, Toggle } from './Home';
+import { Feedback, feedbackFor } from './haptics';
 import { homePreferences } from './homePreferences';
 import { UnifiedHistory } from './UnifiedHistory';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -28,26 +29,23 @@ import { convertGuestExpense, changeGuestPersonal, addGuestItem, guestItems, wri
 import { GuestImports, JoinGroup } from './GuestTransfers';
 import { inviteCode } from './invitations';
 import { Analytics } from './PersonalHistory';
-import { CreatedNotice, CloudDetail, SpendingActions, SplitHistory, QuickAdd, PendingSync, SplitSummary } from './SplitFlows';
+import { useSave, CreatedNotice, CloudDetail, SpendingActions, SplitHistory, QuickAdd, PendingSync, SplitSummary } from './SplitFlows';
 
 
 function PaymentForm({ group, payment, onSave, onClose, upi }) {
   const { accounts } = React.useContext(Directory);
   const [accountId, setAccountId] = useState(null);
   const [amount, setAmount] = useState((payment.amount / 100).toFixed(2));
-  const [error, setError] = useState('');
+  const { busy, error, run } = useSave();
   const member = id => group.members.find(person => person.id === id).name;
   async function save() {
     const units = parseMoney(amount);
     if (!Number.isSafeInteger(units) || units <= 0 || units > payment.amount) {
-      setError('Enter an amount up to ' + money(payment.amount) + '.');
-      return;
+      throw new UserError('Enter an amount up to ' + money(payment.amount) + '.');
     }
-    try {
-      await onSave({ ...payment, accountId, amount: units, id: moneyId(), kind: 'payment', createdAt: Date.now() });
-    } catch (issue) { setError(userMessage(issue, 'payment')); }
+    await onSave({ ...payment, accountId, amount: units, id: moneyId(), kind: 'payment', createdAt: Date.now() });
   }
-  return <Dialog title="Record repayment" onClose={onClose}>
+  return <Dialog title="Record repayment" onClose={() => { if (!busy) onClose(); }}>
     <Text style={styles.body}>{member(payment.from)} paid {member(payment.to)}</Text>
     <Field label="Amount (₹)" value={amount} onChangeText={setAmount} numeric />
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
@@ -58,7 +56,7 @@ function PaymentForm({ group, payment, onSave, onClose, upi }) {
     </>}
     {upi && group.self===payment.to && <><Text selectable style={styles.body}>{upi}</Text><IconButton icon="content-copy" label="Copy payment details"
       onPress={()=>Clipboard.setString(member(payment.to)+' · '+upi+' · ₹'+amount)} /></>}
-    <Button title="Record repayment" onPress={save} />
+    <Button title="Record repayment" disabled={busy} onPress={() => run(save, 'payment')} />
   </Dialog>;
 }
 
@@ -546,6 +544,11 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     setSettingsError('');
     AsyncStorage.setItem(key, JSON.stringify(value)).catch(issue => setSettingsError(userMessage(issue, 'settings')));
   }
+  function updateSettings(changes) {
+    const next = { ...settings, ...changes };
+    setSettings(next);
+    persist(settingsKey, next);
+  }
   function updateHome(changes) {
     const next = homePreferences({ ...home, ...changes });
     setHome(next);
@@ -659,7 +662,10 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       setError('');
     } finally { writing.current = false; }
   }
-  return <Directory.Provider value={directory}><RequireCategory.Provider value={requireCategory}>
+  const hapticsEnabled = settings.haptics !== false;
+  const feedback = feedbackFor(hapticsEnabled);
+  return <Feedback.Provider value={feedback}>
+  <Directory.Provider value={directory}><RequireCategory.Provider value={requireCategory}>
   <SafeAreaView style={styles.safe}>
     <AppHeader title={title} session={session} onAccount={() => openDialog(userId ? 'account' : 'signIn')}
       onHistory={!isHome ? () => openDialog('history') : null}
@@ -713,7 +719,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
               <Text style={styles.small}>On this device</Text></View>}
         </View>
         {group?.kind !== 'one_off' && <FloatingAdd title={isHome || group ? 'Add expense' : 'Add split'} expanded={home.labelAdd || (!userId && !available.length)}
-          onPress={add} onLongPress={() => openDialog('actions')} />}
+          onPress={add} onLongPress={() => { feedback('selection'); openDialog('actions'); }} />}
       </View>
     </View>
     {historyOpen && <UnifiedHistory userId={userId} items={userId ? [] : available} revision={cloudVersion}
@@ -727,12 +733,14 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       <NavRow title="Customize Home" icon="view-dashboard-outline" onPress={() => openDialog('customize')} />
       <Toggle title="Require a category" description="For personal and split expenses on this device." value={requireCategory}
         onChange={next => { setRequireCategory(next); persist(categoryKey, next); }} />
+      <Toggle title="Haptic feedback" description="Feel taps on supported devices and browsers."
+        value={hapticsEnabled} onChange={haptics => {
+          updateSettings({ haptics });
+          feedbackFor(haptics)('selection');
+        }} />
       <Text style={styles.label}>Analytics chart</Text>
       <Chips choices={['Bar', 'Pie'].map(id => ({ id, label: id + ' chart' }))}
-        selected={[settings.chart ?? 'Bar']} onSelect={chart => {
-          setSettings({ ...settings, chart });
-          persist(settingsKey, { ...settings, chart });
-        }} />
+        selected={[settings.chart ?? 'Bar']} onSelect={chart => updateSettings({ chart })} />
       <NavRow title="Payment profile" icon="account-cash-outline" onPress={paymentProfile} />
       <NavRow title={userId ? 'Account & sync' : 'Sign in'} icon="account-outline" onPress={() => openDialog(userId ? 'account' : 'signIn')} />
       {userId && available.length > 0 && <NavRow title="Review device data" icon="cellphone-arrow-down" onPress={() => openDialog('imports')} />}
@@ -821,7 +829,8 @@ function Ledger({ session, incomingInvite, clearInvite }) {
       }} />}
     {dialog?.type === 'payment' && <PaymentForm upi={guestUpi} group={group} payment={dialog.payment} onClose={() => setDialog(null)} onSave={saveEntry} />}
   </SafeAreaView>
-  </RequireCategory.Provider></Directory.Provider>;
+  </RequireCategory.Provider></Directory.Provider>
+  </Feedback.Provider>;
 }
 
 class ScreenRecovery extends React.Component {

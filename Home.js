@@ -1,11 +1,16 @@
-import React, { useState } from 'react';
-import { ActivityIndicator, PanResponder, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Modal, PanResponder, Pressable, SectionList, StyleSheet, Switch, Text, View } from 'react-native';
 import { adjacentPeriod, periodLabel, periodRange } from './periods';
 import { categoryKey, categoryLabel } from './categories';
 import { parseMoney } from './ledger';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { userMessage } from './errors';
+import { spendingPage } from './ledgerStore';
+import { deviceSpending, newestSpendFirst, spendingDays, spendingPageSize } from './spending';
+import { supabase } from './supabaseClient';
 import { useDashboard } from './useDashboard';
 import { moveSection, sectionNames } from './homePreferences';
-import { Button, colors, Dialog, Field, Icon, IconButton, money, styles } from './ui';
+import { Button, CloseButton, colors, Dialog, Field, Icon, IconButton, money, styles } from './ui';
 
 const { green, ink, accent, wash, outline } = colors;
 const rupees = value => value == null ? '—' : money(value).replace(/\.00$/, '');
@@ -21,25 +26,73 @@ const icons = {
   health: ['heart-outline', '#fae9dd', '#95411e'], entertainment: ['movie-outline', '#f1e9f5', '#715385'],
 };
 
-function RecentRow({ row, onPress, format, now }) {
+function SpendRow({ row, onPress, format }) {
   const [name, backgroundColor, color] = row.shared ? ['account-group-outline', '#f1e9f5', '#715385']
     : icons[categoryKey(row.category)] ?? ['tag-outline', wash, green];
-  const yesterday = adjacentPeriod(periodRange('Daily', now), -1).start;
-  const day = !row.day ? '' : row.day === now ? 'Today' : row.day === yesterday ? 'Yesterday'
-    : new Date(row.day + 'T00:00:00Z').toLocaleDateString('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short',
-      ...(row.day.slice(0,4) !== now.slice(0,4) ? { year: 'numeric' } : {}) });
   return <Pressable accessibilityRole="button" onPress={() => onPress(row)}
     style={({ pressed }) => [s.entry, pressed && styles.pressed]}>
     <View style={[s.square, { backgroundColor }]}><Icon name={name} size={20} color={color} /></View>
     <View style={styles.flex}>
       <Text style={styles.label} numberOfLines={1}>{row.description}</Text>
-      <Text style={styles.small} numberOfLines={1}>{[row.group?.kind === 'one_off' ? 'Direct split' : row.group?.name ?? categoryLabel(row.category), day].filter(Boolean).join(' · ')}</Text>
+      <Text style={styles.small} numberOfLines={1}>{row.group?.kind === 'one_off' ? 'Direct split' : row.group?.name ?? categoryLabel(row.category)}</Text>
     </View>
     <View style={styles.trailing}>
       <Text style={styles.label}>{format(row.amount)}</Text>
       {row.shared && <Text style={styles.small}>Your share</Text>}
     </View>
   </Pressable>;
+}
+
+const spendKey = row => (row.group?.id ?? 'personal') + ':' + row.id;
+
+export function AllSpends({ userId, items, visible, onClose, onSpend, privacy }) {
+  const [limit, setLimit] = useState(spendingPageSize);
+  const [page, setPage] = useState({ rows: [], cursor: {}, error: '' });
+  const local = useMemo(() => !userId && deviceSpending(items.filter(i => !i.claimedBy).reverse())
+    .sort(newestSpendFirst), [items, userId]);
+  const rows = userId ? page.rows : local;
+  const sections = useMemo(() => spendingDays(rows.slice(0, limit))
+    .map(([day, data]) => ({ key: day, data })), [rows, limit]);
+  const more = userId ? !!page.cursor : rows.length > limit;
+  const loading = userId && more && !page.error && rows.length < limit;
+  useEffect(() => {
+    if (!visible || !loading) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    spendingPage(supabase, userId, page.cursor, { signal }).then(result => {
+      if (!signal.aborted) setPage({ rows: rows.concat(result.rows), cursor: result.cursor, error: '' });
+    }).catch(issue => {
+      if (!signal.aborted) setPage({ ...page, error: userMessage(issue, 'spending') });
+    });
+    return () => controller.abort();
+  }, [visible, loading, userId, page, rows]);
+
+  if (!visible) return null;
+  const format = value => privacy ? '••••' : rupees(value);
+  return <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <SafeAreaView style={styles.safe}>
+      <View style={[styles.shellWidth, styles.flex]}>
+        <View style={[styles.row, { paddingHorizontal: 20, paddingVertical: 12 }]}>
+          <Text style={styles.heading}>All spends</Text>
+          <CloseButton onPress={onClose} />
+        </View>
+        <SectionList sections={sections} keyExtractor={spendKey} stickySectionHeadersEnabled={false}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
+          renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.section, { marginTop: 18, marginBottom: 6 }]}>
+            {section.key ? new Date(section.key + 'T00:00:00').toLocaleDateString('en-IN',
+              { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : 'Unknown date'}
+          </Text>}
+          renderItem={({ item }) => <SpendRow row={item} format={format} onPress={onSpend} />}
+          ListFooterComponent={<View style={{ marginTop: 16, gap: 12 }}>
+            {loading ? <ActivityIndicator accessibilityLabel="Loading spends" /> : page.error ? <>
+              <Text accessibilityRole="alert" style={styles.error}>{page.error}</Text>
+              <Button secondary title="Retry" onPress={() => setPage({ ...page, error: '' })} />
+            </> : more ? <Button secondary title="Load more" onPress={() => setLimit(n => n + spendingPageSize)} />
+              : !rows.length && <Text style={styles.body}>No spends yet.</Text>}
+          </View>} />
+      </View>
+    </SafeAreaView>
+  </Modal>;
 }
 
 export function AppHeader({ session, onAccount, onBack, onHistory, title }) {
@@ -145,16 +198,16 @@ export function Dashboard({ userId, items, month, selectMonth, revision, active,
     </Pressable>,
     recent: <View>
       <View style={styles.row}>
-        <Text style={styles.section}>Recent spending</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Spending breakdown" onPress={() => open('analytics')} style={[s.inline, s.hit]}>
-          <Text style={s.link}>Breakdown</Text><Icon name="chevron-right" size={16} />
+        <Text style={styles.section}>Today’s spending</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Show all" onPress={() => open('spends')} style={[s.inline, s.hit]}>
+          <Text style={s.link}>Show all</Text><Icon name="chevron-right" size={16} />
         </Pressable>
       </View>
-      {recent.map(row => <RecentRow key={(row.group?.id ?? 'personal') + ':' + row.id}
-        row={row} format={format} now={now} onPress={onSpend} />)}
+      {recent.map(row => <SpendRow key={spendKey(row)} row={row} format={format} onPress={onSpend} />)}
+      {data.moreToday && <Button secondary title="See remaining spends" onPress={() => open('spends')} />}
       {!data.error && !data.loading && !recent.length && <View style={s.empty}>
         <View style={s.emptyIcon}><Icon name="wallet-outline" size={28} /></View>
-        <Text style={styles.section}>Add your first spend</Text>
+        <Text style={styles.section}>No spends today</Text>
         <Text style={styles.small}>Tap + to record an expense or split a bill.</Text>
       </View>}
     </View>,

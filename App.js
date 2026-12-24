@@ -7,7 +7,7 @@ import { ExpenseDays } from './ExpenseDays';
 import { deviceSpending, groupActivity } from './spending';
 import { RequireCategory } from './CategoryField';
 import { categorySettingKey } from './spendEntry';
-import { AppHeader, BudgetForm, CustomizeHome, Dashboard, FloatingAdd, NavRow, Toggle } from './Home';
+import { AllSpends, AppHeader, BudgetForm, CustomizeHome, Dashboard, FloatingAdd, NavRow, Toggle } from './Home';
 import { Feedback, feedbackFor } from './haptics';
 import { homePreferences } from './homePreferences';
 import { UnifiedHistory } from './UnifiedHistory';
@@ -512,7 +512,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   const [month, selectMonth] = useState(null);
   const [created, setCreated] = useState(null);
   const dismissCreated = useCallback(() => setCreated(null), []);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(null);
   const [settingsError, setSettingsError] = useState('');
   const [settings, setSettings] = useState(null);
   const [home, setHome] = useState(homePreferences);
@@ -618,11 +618,11 @@ function Ledger({ session, incomingInvite, clearInvite }) {
   </View></SafeAreaView>;
   const closeDialog = () => setDialog(null);
   const openDialog = (type, props) => {
-    if (type === 'history') setHistoryOpen(true);
+    if (type === 'history' || type === 'spends') setHistoryOpen(type);
     setDialog({ type, ...props });
   };
   const openSpend = row => openDialog('spend', { row });
-  const returnFromSpend = () => historyOpen ? openDialog('history') : closeDialog();
+  const returnFromSpend = () => historyOpen ? openDialog(historyOpen) : closeDialog();
   const showSplits = () => { setPersonId(null); setTab('Split'); setActive(null); closeDialog(); };
   const onCreated = notice => { if (!notice.inGroupDialog) setCreated(notice); };
   const onUndone = items => { if (items) setGroups(items); else refreshCloud(); };
@@ -722,10 +722,13 @@ function Ledger({ session, incomingInvite, clearInvite }) {
           onPress={add} onLongPress={() => { feedback('selection'); openDialog('actions'); }} />}
       </View>
     </View>
-    {historyOpen && <UnifiedHistory userId={userId} items={userId ? [] : available} revision={cloudVersion}
+    {historyOpen === 'spends' && <AllSpends key={userId ? cloudVersion : 'guest'} userId={userId} items={available}
+      visible={dialog?.type === 'spends'} onSpend={openSpend} privacy={home.privacy}
+      onClose={() => { setHistoryOpen(null); closeDialog(); }} />}
+    {historyOpen === 'history' && <UnifiedHistory userId={userId} items={userId ? [] : available} revision={cloudVersion}
       group={group || undefined} person={group ? undefined : person} onChanges={() => openDialog('splitHistory')} deviceAccounts={directory.accounts}
       visible={dialog?.type === 'history'} onSpend={openSpend}
-      onClose={() => { setHistoryOpen(false); closeDialog(); }} />}
+      onClose={() => { setHistoryOpen(null); closeDialog(); }} />}
     {dialog?.type === 'analytics' && <Analytics userId={userId} chart={settings.chart} revision={cloudVersion}
       initialMonth={dialog.month} deviceRows={userId ? [] : deviceSpending(available)} onSpend={openSpend} onClose={closeDialog} />}
     {dialog?.type === 'settings' && <Dialog title="Settings" onClose={closeDialog}>
@@ -783,7 +786,7 @@ function Ledger({ session, incomingInvite, clearInvite }) {
     {dialog?.type === 'spend' && <SpendingActions row={dialog.row} userId={userId} onClose={returnFromSpend}
       onEdit={edit => setDialog({ type: 'editExpense', ...edit })}
       onOpenGroup={dialog.row.groupTotal && !dialog.row.fromHistory && !historyOpen ? undefined : () => {
-        setHistoryOpen(false);
+        setHistoryOpen(null);
         openGroup(directory.all.find(g => g.id === dialog.row.group.id) ?? dialog.row.group);
       }}
       onDelete={async () => {

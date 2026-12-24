@@ -66,9 +66,14 @@ export function reverseGuestChange(group, event, newId) {
   const live = group.entries.find(e => e.id === id) ?? null;
   if (current.after ? !same(live, current.after) : !same(snapshot(group, live), current.current_entry))
     throw new UserError('Expense changed. Reload history.');
-  const prior = current.before ?? (current.previous
+  let prior = current.before ?? (current.previous
     ? legacyEntry(group, current.previous, id, live?.createdAt ?? current.happened_at) : null);
   const entries = group.entries.filter(e => e.id !== id);
+  // Deleted image files are never restored from history.
+  if (prior && !live && prior.photoId) {
+    const { photoId, ...restored } = prior;
+    prior = restored;
+  }
   if (prior) entries.unshift(prior);
   const linked = group.history.map((h, i) => i === index ? { ...h, expense_id: id } : h);
   return { ...group, entries, history: logChange({ ...group, history: linked }, live, prior) };
@@ -97,7 +102,8 @@ export function undoDeviceHistory(items, event, newId) {
     const purchase = event.source.purchase;
     if (!purchase || items.some(item => item.id === purchase.id)) throw new UserError('Original purchase unavailable or already restored.');
     updated.history[0].action = 'restored';
-    result.push(purchase);
+    const { photoId, ...restored } = purchase;
+    result.push(restored);
   }
   return result;
 }

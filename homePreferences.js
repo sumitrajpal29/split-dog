@@ -1,4 +1,4 @@
-export const sectionNames = { splits: 'Split balances', recent: 'Recent spending', insight: 'Budget & insights', recurring: 'Recurring suggestions' };
+export const sectionNames = { splits: 'Split balances', recent: 'Today’s spending', insight: 'Budget & insights', recurring: 'Recurring suggestions' };
 const sections = Object.keys(sectionNames);
 
 export function homePreferences(value = {}) {

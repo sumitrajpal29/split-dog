@@ -22,12 +22,25 @@ test('guest home counts only own shares and separates debts across groups from m
   assert.equal(home.owed, 15000);
   assert.equal(home.owe, 10000);
   assert.equal(home.budget, null);
-  assert.equal(home.recent.length, 3);
-  assert.equal(home.recent[0].original, personal);
-  assert.equal(home.recent[1].group, group);
-  assert.equal(home.recent[2].amount, 10000);
+  assert.deepEqual(home.recent, []);
   assert.match(home.insight, /₹81 more/);
-  assert.equal(guestDashboard(rows, '2026-02', '2026-03-21').recent[0].original, personal);
+  const march = guestDashboard(rows, '2026-02', '2026-03-02');
+  assert.deepEqual(march.recent.map(r => r.original), [personal]);
+  const split = guestDashboard(rows, '2026-03', '2026-03-01').recent;
+  assert.equal(split.length, 1);
+  assert.equal(split[0].group, group);
+  assert.equal(split[0].amount, 10000);
+});
+
+test('Home only shows today, newest first, with a bounded list on busy days', () => {
+  const items = Array.from({ length: 35 }, (_, i) => ({
+    kind: 'personal', id: i, createdAt: i, amount: 100, spentOn: '2026-04-12',
+  }));
+  const data = guestDashboard([...items, { ...items[0], spentOn: '2026-04-13' }], '2026-04', '2026-04-12');
+  assert.equal(data.recent.length, 30);
+  assert.equal(data.recent[0].id, 34);
+  assert.equal(data.moreToday, true);
+  assert.equal(data.total, 3600);
 });
 
 test('current month comparison uses equal elapsed days and ignores future-dated entries', () => {
@@ -40,10 +53,10 @@ test('current month comparison uses equal elapsed days and ignores future-dated 
   assert.equal(guestDashboard([], '2024-03', '2024-03-30').insight, null);
 });
 
-test('recurring suggestions require two matching consecutive bills and never carry funding or private notes', () => {
+test('recurring suggestions require two matching consecutive bills and reuse the latest private purchase details', () => {
   const bills = [expense('2025-11-05', 52000, 'Internet'),
-    { ...expense('2025-12-04', 52000, 'internet'), mood: 'private', accountId: 'secret' }];
-  assert.deepEqual(recurringSpend(bills, '2026-01-03'), { description: 'internet', amount: 52000, category: 'food' });
+    { ...expense('2025-12-04', 52000, 'internet'), mood: 'happy', accountId: 'bank', paymentMedium: 'upi' }];
+  assert.deepEqual(recurringSpend(bills, '2026-01-03'), { description: 'internet', amount: 52000, category: 'food', mood: 'happy', accountId: 'bank', paymentMedium: 'upi' });
   assert.equal(recurringSpend([...bills, expense('2026-01-02', 51000, 'Internet')], '2026-01-03'), null);
   assert.equal(recurringSpend([...bills, bills[0]], '2026-01-03'), null);
   assert.equal(recurringSpend([bills[0], { ...bills[1], shared: true }], '2026-01-03'), null);
@@ -62,7 +75,7 @@ function mockClient(tables, rpc) {
       gt(key, value) { call.filters[key] = value; return this; },
       gte(key, value) { call.start = value; return this; },
       lte(key, value) { call.end = value; return this; },
-      limit(n) { call.limit = n; return { data: tables[table].slice(0, n) }; },
+      limit(n) { call.limit = n; return { data: tables[table].filter(row => !call.filters.spent_on || row.spent_on === call.filters.spent_on).slice(0, n) }; },
       range(a, b) { return { data: tables[table].slice(a, b + 1) }; },
     };
   }
@@ -72,7 +85,7 @@ function mockClient(tables, rpc) {
 test('signed-in summary uses whole-month recap and scoped recent data, and only counts actual fees as loan charges', async () => {
   const client = mockClient({
     personal_expenses: [{ id: 'p', amount_paise: '100', spent_on: '2026-03-01' }],
-    expenses: [{ id: 'e', group_id: 'g', amount_paise: '5000', spent_on: '2026-03-10', groups: { name: 'Trip' },
+    expenses: [{ id: 'e', group_id: 'g', amount_paise: '5000', spent_on: '2026-03-11', groups: { name: 'Trip' },
       expense_shares: [{ amount_paise: '1000' }], shared_expense_notes: [{ category: 'food' }] }],
     loan_installments: [{ charges_paise: '150' }],
   }, (name, params) => {
@@ -93,10 +106,14 @@ test('signed-in summary uses whole-month recap and scoped recent data, and only 
   assert.equal(client.calls[0].filters.owner_id, 'me');
   assert.equal(client.calls[1].filters['expense_shares.group_members.user_id'], 'me');
   assert.equal(client.calls[1].filters['shared_expense_notes.owner_id'], 'me');
-  assert.equal(client.calls[1].limit, 3);
+  assert.equal(data.recent.length, 1);
+  assert.equal(client.calls[0].filters.spent_on, '2026-03-11');
+  assert.equal(client.calls[1].filters.spent_on, '2026-03-11');
+  assert.equal(client.calls[1].limit, 31);
+  assert.equal(client.calls[2].limit, 120);
   assert.equal(client.calls[2].filters.owner_id, 'me');
-  assert.equal(client.calls[2].start, '2026-03-01');
-  assert.equal(client.calls[2].end, '2026-03-31');
+  assert.equal(client.calls[3].start, '2026-03-01');
+  assert.equal(client.calls[3].end, '2026-03-31');
 });
 
 test('insight queries use matching ranges and never compare against an empty period', async () => {

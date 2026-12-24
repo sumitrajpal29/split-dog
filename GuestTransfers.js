@@ -1,3 +1,5 @@
+import { readPhoto } from './photoStore';
+import { saveCloudPhoto } from './spendPhotos';
 import { UserError, userMessage } from './errors.js';
 import React, { useState } from 'react';
 import { Text, View } from 'react-native';
@@ -53,11 +55,21 @@ function ImportItem({ item, user, onSaved }) {
       const client = await clientForAccount(user.id);
       const remaining = await importGuestItem(item.id, user.id, self, async record => {
         if (record.kind === 'invitation') return acceptInvite(client, record.id);
-        if (record.kind === 'personal') return savePersonalExpense(client, user.id, { ...record, accountId: null });
+        async function importPhoto(entry, groupId) {
+          if (!entry.photoId) return;
+          const jpeg = await readPhoto(entry.photoId);
+          if (!jpeg) throw new UserError('Couldn’t read the receipt photo on this device.');
+          await saveCloudPhoto(client, groupId, entry.id, jpeg, true);
+        }
+        if (record.kind === 'personal') {
+          await savePersonalExpense(client, user.id, { ...record, accountId: null });
+          return importPhoto(record, null);
+        }
         const members = record.members.map(m => ({ ...m, personId: personKey(record, m) }));
-        const entries = record.entries.map(({ accountId, ...entry }) => entry);
-        const { error: issue } = await client.rpc('save_split_ledger', { p_ledger: { ...record, members, entries }, p_self: record.claimSelf, p_import: true });
+        const entries = record.entries.map(({ accountId, photoId, ...entry }) => entry);
+        const { data: groupId, error: issue } = await client.rpc('save_split_ledger', { p_ledger: { ...record, members, entries }, p_self: record.claimSelf, p_import: true });
         if (issue) throw issue;
+        for (const entry of record.entries) await importPhoto(entry, groupId);
       });
       onSaved(remaining);
     } catch (issue) { setError(userMessage(issue, 'import')); }
@@ -65,6 +77,8 @@ function ImportItem({ item, user, onSaved }) {
   }
   return <View style={styles.card}>
     <Text style={styles.label}>{item.description ?? item.name}</Text>
+    {group && item.entries.some(e => e.photoId) &&
+      <Text style={styles.small}>Each receipt photo will be visible to that bill’s participants.</Text>}
     {group && <><Text style={styles.small}>{item.entries.length} entries · Choose your member</Text>
       <Chips choices={item.members.map(m => ({ id: m.id, label: m.name }))} selected={[self]}
         onSelect={id => { if (!busy && !item.self) setSelf(id); }} /></>}

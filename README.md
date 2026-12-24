@@ -17,8 +17,14 @@ Open the Expo project on Android or iPhone using a compatible Expo client or dev
 
 Home opens on the current month. Use the arrows or swipe the total to change
 months. Tap the total to open that month's analytics. Spending includes personal
-expenses, your share of splits and applicable loan charges. Split balances and
-recent spending show the latest activity across months.
+expenses, your share of splits and applicable loan charges. Split balances
+span all months.
+
+**Today’s spending** shows the latest 30 personal purchases and split shares
+dated today on your device, independent of the month selected above. Tap
+**Show all** for the full list grouped by date, newest first. **Load more**
+adds up to 30 spends at a time, continuing the same date if needed. Tap a
+spend to review, edit or delete it. Repayments stay in split history.
 
 - **Splits** lists named groups and people, most recent first. Tap a person
   for their net balance across direct bills and groups. Green means they owe
@@ -57,13 +63,34 @@ Vibration API where available and tries a fallback on touch devices such as
 iPhones. Some browsers may give a single tap or no feedback. All actions work
 without vibration. Rebuild custom native clients to include `expo-haptics`.
 
+## Receipt photos
+
+Tap the camera in the top right of **Add spend** to take or choose one photo.
+Review it, replace it or remove it before saving. Camera availability depends on
+your device and browser. Open a saved expense and tap its photo to enlarge it.
+
+- Personal photos are private. A split photo is visible to its uploader, the
+  payer and everyone included in that bill. Access follows the current split.
+  Category, payment details and mood stay private.
+- Guest photos stay on this device until you import the spend. A signed-in
+  save queues the compressed image with its spend for offline retry.
+- Quick Add never copies a receipt. Deleting a spend or converting a personal
+  purchase to a split permanently removes the original photo, even after undo.
+
+For native clients, rebuild with the image picker and manipulator modules.
+Apply both photo migrations in order. The database stores one JPEG per spend
+(up to 600,000 base64 characters) separately from ledger rows and history.
+
 ## Add a spend
 
 Tap **+** in the bottom-right corner and enter an amount and a description.
 Hold **+** for other actions, including creating a group. Swipe across recent
 personal spends or use the desktop arrows to browse up to 30 distinct purchases.
-Tap one to reuse its description, amount and category. You can edit all three
-before saving. The calendar starts on **Today** for new spends.
+Tap one to copy its description, amount, category, payment mode, payment
+account and mood into an editable draft. Choosing a different spend replaces
+those details, including any blank fields. Recurring suggestions also reuse
+the previous purchase’s details. The draft keeps its selected date, which
+defaults to **Today**.
 Tap it to choose **Yesterday** or another date. **More** holds private details
 and payment accounts when available.
 

@@ -22,8 +22,17 @@ export function amountKey(value, key) {
   return /^\d{1,8}(\.\d{0,2})?$/.test(next) ? next : value;
 }
 
+// Only carry editable purchase fields. A repeat gets a new ID and keeps the draft date.
+export function repeatSpend(row) {
+  return {
+    description: row.description.trim(), amount: Number(row.amount_paise ?? row.amount),
+    category: row.category ?? '', mood: row.mood ?? '',
+    paymentMedium: row.payment_medium ?? row.paymentMedium ?? '',
+    accountId: row.account_id ?? row.accountId ?? null,
+  };
+}
+
 // Guest records are appended in creation order. Cloud records arrive newest first.
-// Only copy the fields shown in quick entry, never funding or private notes.
 export function recentSpends(items, owner) {
   const rows = owner ? items : items.filter(row => row.kind === 'personal' && !row.claimedBy)
     .reverse().sort((a, b) => +new Date(b.createdAt ?? b.spentOn ?? 0) - +new Date(a.createdAt ?? a.spentOn ?? 0));
@@ -36,7 +45,7 @@ export function recentSpends(items, owner) {
     const key = description.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push({ description, amount, category: row.category ?? '' });
+    result.push(repeatSpend(row));
     if (result.length === 30) break;
   }
   return result;

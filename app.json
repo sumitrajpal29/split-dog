@@ -4,7 +4,14 @@
     "slug": "split-dog",
     "scheme": "com.splitdog.app",
     "version": "1.0.0",
-    "plugins": ["expo-notifications"],
+    "plugins": [
+      "expo-notifications",
+      ["expo-image-picker", {
+        "photosPermission": "Choose a photo to attach to a spend.",
+        "cameraPermission": "Take a receipt photo to attach to a spend.",
+        "microphonePermission": false
+      }]
+    ],
     "ios": { "bundleIdentifier": "com.splitdog.app" },
     "android": { "package": "com.splitdog.app" }
   }

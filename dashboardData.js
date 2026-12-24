@@ -1,7 +1,8 @@
 import { balancesFor } from './ledger.js';
-import { readMonthlyRecap } from './ledgerStore.js';
+import { readMonthlyRecap, spendingPage } from './ledgerStore.js';
 import { adjacentPeriod, periodRange } from './periods.js';
-import { deviceSpending, personalRow, shareRow } from './spending.js';
+import { repeatSpend } from './spendEntry.js';
+import { deviceSpending, newestSpendFirst, personalRow, spendingPageSize } from './spending.js';
 
 function sum(rows, field) {
   return rows.reduce((total, row) => total + Number(row[field]), 0);
@@ -15,11 +16,6 @@ export function balanceTotals(balances) {
     else owe -= amount;
   }
   return { owed, owe };
-}
-
-function newest(rows) {
-  const time = row => row.original.createdAt ?? (Date.parse(row.original.created_at) || 0);
-  return rows.sort((a, b) => (b.day || '').localeCompare(a.day || '') || time(b) - time(a)).slice(0, 3);
 }
 
 function comparison(month, today) {
@@ -65,13 +61,13 @@ export function recurringSpend(rows, today) {
   let nearest = Infinity, result = null;
   for (const { prior, last, logged } of bills.values()) {
     if (logged || prior.length !== 1 || last.length !== 1 || prior[0].amount !== last[0].amount) continue;
-    const { description, amount, category, day: date } = last[0];
+    const { day: date } = last[0];
     const due = Number(date.slice(-2));
     if (Math.abs(due - Number(prior[0].day.slice(-2))) > 3 || due > day + 3) continue;
     const distance = Math.abs(day - due);
     if (distance < nearest) {
       nearest = distance;
-      result = { description, amount, category: category ?? '' };
+      result = repeatSpend(last[0].original ?? last[0]);
     }
   }
   return result;
@@ -80,6 +76,7 @@ export function recurringSpend(rows, today) {
 export function guestDashboard(items, month, today) {
   const local = items.filter(item => !item.claimedBy).reverse();
   const rows = deviceSpending(local);
+  const daily = rows.filter(row => row.day === today).sort(newestSpendFirst);
   const range = comparison(month, today);
   const during = ({ start, end }) => sum(rows.filter(r => r.day >= start && r.day <= end), 'amount');
   const current = rows.filter(row => row.day?.startsWith(month));
@@ -88,7 +85,8 @@ export function guestDashboard(items, month, today) {
   return {
     ...balanceTotals(local.filter(item => item.members).map(group =>
       balancesFor(group)[group.self ?? group.members[0]?.id] ?? 0)),
-    total, personal: total - share, share, charges: 0, budget: null, recent: newest(rows),
+    total, personal: total - share, share, charges: 0, budget: null,
+    recent: daily.slice(0, spendingPageSize), moreToday: daily.length > spendingPageSize,
     insight: range && insightText(range, during(range.current), during(range.previous)),
     suggestion: month === today.slice(0, 7) ? recurringSpend(rows, today) : null,
   };
@@ -125,19 +123,14 @@ async function pages(query) {
 export async function cloudDashboard(client, userId, month, today) {
   const start = month + '-01';
   const { end } = periodRange('Monthly', start);
-  // The recap covers the whole month, regardless of how many transactions are in
-  // the bounded sample used for recent rows and optional recurring suggestions.
-  const [recap, purchases, shared] = await Promise.all([
+  const [recap, daily, purchases] = await Promise.all([
     readMonthlyRecap(client, start),
-    read(client.from('personal_expenses')
-      .select('id,description,amount_paise,spent_on,created_at,updated_at,category,payment_medium,mood,account_id')
-      .eq('owner_id', userId).order('spent_on', { ascending: false })
-      .order('created_at', { ascending: false }).limit(month === today.slice(0, 7) ? 120 : 3)),
-    read(client.from('expenses')
-      .select('id,group_id,description,amount_paise,spent_on,created_at,updated_at,groups(name,created_by,kind),shared_expense_notes(category,payment_medium,mood),expense_shares!inner(amount_paise,group_members!inner(user_id))')
-      .eq('expense_shares.group_members.user_id', userId).gt('expense_shares.amount_paise', 0)
-      .eq('shared_expense_notes.owner_id', userId)
-      .order('spent_on', { ascending: false }).order('created_at', { ascending: false }).limit(3)),
+    spendingPage(client, userId, undefined, { day: today }),
+    // Recurring suggestions still need a bounded sample across months.
+    month === today.slice(0, 7) ? read(client.from('personal_expenses')
+      .select('description,amount_paise,spent_on,category,payment_medium,mood,account_id')
+      .eq('owner_id', userId).lte('spent_on', end).order('spent_on', { ascending: false })
+      .order('created_at', { ascending: false }).limit(120)) : [],
   ]);
   const total = Number(recap.spending_paise);
   const share = sum(recap.categories, 'split_paise');
@@ -152,7 +145,7 @@ export async function cloudDashboard(client, userId, month, today) {
   const charges = sum(fees, 'charges_paise');
   return {
     total, personal: total - share - charges, share, charges, budget: funds > 0 ? funds : null,
-    recent: newest([...personalRows.slice(0, 3), ...shared.map(shareRow)]),
+    recent: daily.rows, moreToday: !!daily.cursor,
     suggestion: month === today.slice(0, 7) ? recurringSpend(personalRows, today) : null,
   };
 }

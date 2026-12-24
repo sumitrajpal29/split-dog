@@ -151,33 +151,53 @@ test('device spending groups individual shares with personal entries by day', ()
   assert.equal(row.category, 'food');
 });
 
-test('combined spending pages finish a busy day without losing older split or personal entries', async () => {
+test('spending pages stay bounded through a busy day and keep older splits and personal entries', async () => {
   const day = '2026-02-12';
   const older = '2026-02-11';
-  const personal = [{ id: 'p', spent_on: day, amount_paise: 100 }, { id: 'q', spent_on: older, amount_paise: 40 }];
-  const shared = Array.from({ length: 33 }, (_, i) => ({
-    id: String(i), spent_on: i < 32 ? day : older, group_id: 'g', groups: { name: 'Trips' },
-    amount_paise: 900, expense_shares: [{ amount_paise: '350' }], shared_expense_notes: [{ category: 'travel' }],
+  const entries = Array.from({ length: 125 }, (_, i) => ({
+    id: 'e' + i, spent_on: i < 119 ? day : older, created_at: new Date(2026, 1, 12, 12, 0, -i).toISOString(),
+    amount_paise: 900, ...(i % 2 ? { group_id: 'g', groups: { name: 'Trips' },
+      expense_shares: [{ amount_paise: '350' }], shared_expense_notes: [{ category: 'travel' }] } : {}),
   }));
   const client = { from(table) {
-    let rows = table === 'expenses' ? shared : personal;
+    const shared = table === 'expenses';
+    const source = entries.filter(e => !!e.group_id === shared);
+    let start = 0;
+    const orders = [];
     return {
-      select() { return this; }, order() { return this; }, gt() { return this; },
-      eq(key, value) { if (key === 'spent_on') rows = rows.filter(e => e.spent_on === value); return this; },
-      lt(key, value) { rows = rows.filter(e => e[key] < value); return this; },
-      limit(n) { return { data: rows.slice(0, n) }; },
-      range(start, end) { return { data: rows.slice(start, end + 1) }; },
+      select() { return this; },
+      order(key, { ascending }) { assert.equal(ascending, false); orders.push(key); return this; },
+      gt() { return this; }, eq() { return this; },
+      or(filter) {
+        const id = filter.match(/id\.lt\.(e[0-9]+)/)[1];
+        start = source.findIndex(e => e.id === id) + 1;
+        assert.ok(start);
+        const prev = source[start - 1];
+        assert.ok(filter.startsWith('spent_on.lt.' + prev.spent_on + ',and(spent_on.eq.' + prev.spent_on + ',created_at.lt.' + prev.created_at + ')'));
+        if (shared) assert.ok(filter.endsWith('id.eq.' + id + ',group_id.lt.g)'));
+        return this;
+      },
+      limit(n) {
+        assert.equal(n, 31);
+        assert.deepEqual(orders, ['spent_on', 'created_at', 'id', ...(shared ? ['group_id'] : [])]);
+        return { data: source.slice(start, start + n) };
+      },
     };
   } };
-  const first = await spendingPage(client, 'me');
-  assert.equal(first.rows.length, 33);
-  assert.equal(first.before, day);
-  assert.equal(first.rows[1].amount, 350);
-  assert.equal(first.rows[1].group.name, 'Trips');
-  assert.equal(first.rows[1].category, 'travel');
-  const second = await spendingPage(client, 'me', first.before);
-  assert.deepEqual(second.rows.map(row => row.id), ['q', '32']);
-  assert.equal(second.before, null);
+  const result = [];
+  let cursor;
+  do {
+    const page = await spendingPage(client, 'me', cursor);
+    assert.ok(page.rows.length <= 30);
+    result.push(...page.rows);
+    cursor = page.cursor;
+    assert.ok(result.length <= entries.length);
+  } while (cursor);
+  assert.deepEqual(result.map(r => r.id), entries.map(e => e.id));
+  assert.deepEqual(spendingDays(result).map(([day, rows]) => [day, rows.length]), [[day,119],[older,6]]);
+  assert.equal(result[1].amount, 350);
+  assert.equal(result[1].group.name, 'Trips');
+  assert.equal(result[1].category, 'travel');
 });
 
 import { groupActivity, personalRow, shareRow } from './spending.js';
@@ -361,8 +381,8 @@ test('quick entry always requires description and amount, but only requires a ca
   assert.equal(new Set([undefined, 'account-a', 'account-b'].map(categorySettingKey)).size, 3);
 });
 
-test('recent shortcuts include older distinct purchases without copying dates or private notes', () => {
-  const spend = { kind: 'personal', spentOn: '2026-04-10', amount: 2100, mood: 'happy', accountId: 'a' };
+test('recent shortcuts include older distinct purchases with private details but no previous date or identity', () => {
+  const spend = { kind: 'personal', spentOn: '2026-04-10', amount: 2100, mood: 'happy', accountId: 'a', paymentMedium: 'cash' };
   const items = [
     { ...spend, description: 'Tea' }, { ...spend, description: 'Train' }, { ...spend, description: 'Lunch' },
     { ...spend, description: ' tea ', category: 'food', amount: 2550 },
@@ -370,11 +390,12 @@ test('recent shortcuts include older distinct purchases without copying dates or
     { ...spend, description: 'Private', claimedBy: 'someone' },
     { ...spend, description: 'Shared', kind: 'one_off' }, { kind: 'repayment' },
   ];
+  const details = { mood: 'happy', accountId: 'a', paymentMedium: 'cash' };
   assert.deepEqual(recentSpends(items), [
-    { description: 'tea', amount: 2550, category: 'food' },
-    { description: 'Lunch', amount: 2100, category: '' },
-    { description: 'Train', amount: 2100, category: '' },
-    { description: 'Taxi', amount: 2100, category: '' },
+    { ...details, description: 'tea', amount: 2550, category: 'food' },
+    { ...details, description: 'Lunch', amount: 2100, category: '' },
+    { ...details, description: 'Train', amount: 2100, category: '' },
+    { ...details, description: 'Taxi', amount: 2100, category: '' },
   ]);
   assert.deepEqual(recentSpends([]), []);
 });
@@ -393,17 +414,17 @@ test('recent shortcuts show up to 30 unique spends, newest first for both source
 test('synced shortcuts are bounded and scoped to the signed-in owner', async () => {
   const query = {
     from(table) { assert.equal(table, 'personal_expenses'); return this; },
-    select(fields) { assert.equal(fields, 'description,amount_paise,category'); return this; },
+    select(fields) { assert.equal(fields, 'description,amount_paise,category,mood,payment_medium,account_id'); return this; },
     eq(field, id) { assert.deepEqual([field, id], ['owner_id', 'me']); this.owner = id; return this; },
     order(field, options) { assert.equal(options.ascending, false); return this; },
     limit(n) {
       assert.equal(this.owner, 'me');
       assert.ok(n <= 30);
-      return { data: [{ description: 'Train', amount_paise: '5050', category: 'transport' }] };
+      return { data: [{ description: 'Train', amount_paise: '5050', category: 'transport', mood: 'sad', payment_medium: 'upi', account_id: 'bank' }] };
     },
   };
   assert.deepEqual(recentSpends(await listRecentSpends(query, 'me'), 'me'),
-    [{ description: 'Train', amount: 5050, category: 'transport' }]);
+    [{ description: 'Train', amount: 5050, category: 'transport', mood: 'sad', paymentMedium: 'upi', accountId: 'bank' }]);
 });
 
 test('numeric pad handles fractional rupees, leading zeroes and corrections', () => {

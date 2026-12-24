@@ -1,4 +1,4 @@
-import { personalRow, shareRow } from './spending.js';
+import { newestSpendFirst, personalRow, shareRow, spendingPageSize } from './spending.js';
 import { parseMoney } from './ledger.js';
 
 const pageSize = 30;
@@ -29,43 +29,46 @@ export function listPersonalExpenses(client, userId, cursor) {
 }
 
 export function listRecentSpends(client, userId) {
-  return dataFrom(client.from('personal_expenses').select('description,amount_paise,category')
+  return dataFrom(client.from('personal_expenses').select('description,amount_paise,category,mood,payment_medium,account_id')
     .eq('owner_id', userId).order('created_at', { ascending: false })
     .order('id', { ascending: false }).limit(pageSize));
 }
 
-export async function spendingPage(client, userId, before) {
-  const personal = () => client.from('personal_expenses').select(personalFields).eq('owner_id', userId);
-  const shared = () => client.from('expenses')
-    .select('id,description,group_id,spent_on,updated_at,amount_paise,groups(name,created_by,kind),shared_expense_notes(category,payment_medium,mood),expense_shares!inner(amount_paise,group_members!inner(user_id))')
-    .eq('expense_shares.group_members.user_id', userId).gt('expense_shares.amount_paise', 0)
-    .eq('shared_expense_notes.owner_id', userId);
-
-  // Stop both streams at the same date. Finish that day before offering older entries.
-  function read(source, offset = 0) {
-    const query = source().order('spent_on', { ascending: false }).order('id');
-    if (source === shared) query.order('group_id');
-    if (before) query.lt('spent_on', before);
-    return dataFrom(query.range(offset, offset + pageSize));
-  }
-  const [personalRows, sharedRows] = await Promise.all([read(personal), read(shared)]);
-  const boundary = [personalRows, sharedRows].filter(rows => rows.length > pageSize)
-    .map(rows => rows[pageSize - 1].spent_on).sort().at(-1);
-  async function complete(source, rows) {
-    if (!boundary) return rows;
-    let batch = rows;
-    while (batch[pageSize]?.spent_on === boundary) {
-      batch = await read(source, rows.length);
-      rows.push(...batch);
+// Each source has its own cursor. Keep unconsumed rows for the next merge,
+// even when a single day spans multiple pages or a newer spend arrives.
+export async function spendingPage(client, userId, cursor = {}, { day, signal } = {}) {
+  async function load(shared, prior = { rows: [] }) {
+    if (prior.done || prior.rows.length >= spendingPageSize) return prior;
+    let query = shared ? client.from('expenses')
+      .select('id,description,group_id,spent_on,created_at,updated_at,amount_paise,groups(name,created_by,kind),shared_expense_notes(category,payment_medium,mood),expense_shares!inner(amount_paise,group_members!inner(user_id))')
+      .eq('expense_shares.group_members.user_id', userId).gt('expense_shares.amount_paise', 0)
+      .eq('shared_expense_notes.owner_id', userId)
+      : client.from('personal_expenses').select(personalFields).eq('owner_id', userId);
+    if (day) query = query.eq('spent_on', day);
+    const keys = ['spent_on', 'created_at', 'id'];
+    if (shared) keys.push('group_id');
+    for (const key of keys) query = query.order(key, { ascending: false });
+    if (prior.last) {
+      // Strict lexicographic comparison with the same tie breakers as ORDER BY.
+      const before = keys.map((key, i) => {
+        const equal = keys.slice(0, i).map(k => k + '.eq.' + prior.last[k]);
+        const less = key + '.lt.' + prior.last[key];
+        return i ? 'and(' + [...equal, less].join(',') + ')' : less;
+      });
+      query = query.or(before.join(','));
     }
-    return rows.filter(row => row.spent_on >= boundary);
+    if (signal) query = query.abortSignal(signal);
+    const batch = await dataFrom(query.limit(spendingPageSize + 1));
+    const entries = batch.slice(0, spendingPageSize);
+    return { rows: prior.rows.concat(entries.map(shared ? shareRow : personalRow)),
+      last: entries.at(-1), done: batch.length <= spendingPageSize };
   }
-  const [entries, splits] = await Promise.all([complete(personal, personalRows), complete(shared, sharedRows)]);
-  const more = entries.length < personalRows.length || splits.length < sharedRows.length;
-  return {
-    rows: [...entries.map(personalRow), ...splits.map(shareRow)],
-    before: more ? boundary : null,
-  };
+  const [personal, shared] = await Promise.all([load(false, cursor.personal), load(true, cursor.shared)]);
+  const rows = personal.rows.concat(shared.rows).sort(newestSpendFirst).slice(0, spendingPageSize);
+  const used = new Set(rows);
+  const remaining = source => ({ ...source, rows: source.rows.filter(row => !used.has(row)) });
+  const next = { personal: remaining(personal), shared: remaining(shared) };
+  return { rows, cursor: Object.values(next).some(source => source.rows.length || !source.done) ? next : null };
 }
 
 // The feed contains only the viewer's share. Editing needs every participant.

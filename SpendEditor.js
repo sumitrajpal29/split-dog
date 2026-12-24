@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
-  Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView,
+  Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView,
   StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -109,7 +109,7 @@ function Keypad({ onKey }) {
     </View>);
 }
 
-export function SpendEditor({ onRepeat, userId, deviceItems, editing, mode, onMode, amount, setAmount,
+export function SpendEditor({ photo, onRepeat, userId, deviceItems, editing, mode, onMode, amount, setAmount,
   description, setDescription, date, setDate, category, setCategory, detailsLabel,
   sheet, openSheet, panel, hideDone, doneDisabled, onDone, children, deleteAction, onClose, onSave, saveLabel, busy, error }) {
   const required = useContext(RequireCategory);
@@ -154,7 +154,10 @@ export function SpendEditor({ onRepeat, userId, deviceItems, editing, mode, onMo
             <CloseButton onPress={back} />
             {compact && toggle ? toggle :
               <Text accessibilityRole="header" style={styles.section}>{editing ? 'Edit expense' : 'Add spend'}</Text>}
-            <View style={{ width: 46 }} />
+            {editing ? <View style={{ width: 46 }} /> : photo ?
+              <Pressable accessibilityRole="button" accessibilityLabel="Review photo" onPress={() => openSheet('Receipt photo')}>
+                <Image style={styles.iconButton} source={{ uri: 'data:image/jpeg;base64,' + photo }} />
+              </Pressable> : <IconButton icon="camera-outline" label="Add photo" onPress={() => openSheet('Receipt photo')} />}
           </View>
           {!compact && toggle}
           {!editing && mode === 'Personal' && <RecentSpends userId={userId} items={deviceItems} onPick={row => { Keyboard.dismiss(); onRepeat(row); }} compact={compact} />}
@@ -169,6 +172,11 @@ export function SpendEditor({ onRepeat, userId, deviceItems, editing, mode, onMo
             <TextInput accessibilityLabel="Description" value={description} onChangeText={setDescription}
               onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} returnKeyType="done"
               style={s.description} placeholder="What was it for?" placeholderTextColor={colors.muted} maxLength={100} />
+            {!!photo && <Pressable accessibilityRole="button" onPress={() => openSheet('Receipt photo')} style={styles.withIcon}>
+              <Icon name="image-outline" size={18} />
+              <Text style={styles.small}>{mode === 'Personal' ? 'Private photo attached' :
+                userId ? 'Photo visible to split participants' : 'Photo shared on split import'}</Text>
+            </Pressable>}
             {children}
             {deleteAction}
           </View>

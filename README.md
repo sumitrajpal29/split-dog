@@ -63,6 +63,24 @@ Vibration API where available and tries a fallback on touch devices such as
 iPhones. Some browsers may give a single tap or no feedback. All actions work
 without vibration. Rebuild custom native clients to include `expo-haptics`.
 
+## Receipt photos
+
+Tap the camera in the top right of **Add spend** to take or choose one photo.
+Review it, replace it or remove it before saving. Camera availability depends on
+your device and browser. Open a saved expense and tap its photo to enlarge it.
+
+- Personal photos are private. A split photo is visible to its uploader, the
+  payer and everyone included in that bill. Access follows the current split.
+  Category, payment details and mood stay private.
+- Guest photos stay on this device until you import the spend. A signed-in
+  save queues the compressed image with its spend for offline retry.
+- Quick Add never copies a receipt. Deleting a spend or converting a personal
+  purchase to a split permanently removes the original photo, even after undo.
+
+For native clients, rebuild with the image picker and manipulator modules.
+Apply both photo migrations in order. The database stores one JPEG per spend
+(up to 600,000 base64 characters) separately from ledger rows and history.
+
 ## Add a spend
 
 Tap **+** in the bottom-right corner and enter an amount and a description.

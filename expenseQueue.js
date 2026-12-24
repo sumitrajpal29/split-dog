@@ -1,3 +1,4 @@
+import { syncPhotoAfterSave } from './spendPhotos';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clientForAccount } from './supabaseClient';
 import { savePersonalExpense, saveGroupExpense } from './ledgerStore';
@@ -16,8 +17,7 @@ export async function pendingExpenses(owner) {
   return (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(prefix(owner)));
 }
 
-async function submit(owner, job) {
-  const client = await clientForAccount(owner);
+async function submit(client, owner, job) {
   const {entry,details,groupId,members,self}=job;
   if(job.mode==='Personal') {
     return savePersonalExpense(client,owner,{...entry,...details});
@@ -51,7 +51,10 @@ async function drain(owner) {
     try {
       const raw = await AsyncStorage.getItem(key);
       if (!raw) continue;
-      const saved = await submit(owner, JSON.parse(raw));
+      const job = JSON.parse(raw);
+      const client = await clientForAccount(owner);
+      const saved = await syncPhotoAfterSave(client, job, () => submit(client, owner, job),
+        pending => AsyncStorage.setItem(key, JSON.stringify(pending)));
       await AsyncStorage.removeItem(key);
       receipts.set(key, saved);
     } catch (error) { firstError ??= error; }

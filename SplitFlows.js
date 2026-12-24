@@ -1,3 +1,4 @@
+import { PhotoPicker, SavedPhoto } from './SpendPhoto';
 import { Feedback } from './haptics';
 import { Directory } from './useSplitDirectory';
 import { ParticipantPicker, DirectoryDialog } from './SplitPeople';
@@ -6,7 +7,7 @@ import { UnifiedHistory } from './UnifiedHistory';
 import { UserError, userMessage } from './errors.js';
 import { balanceTotals } from './dashboardData';
 import { deviceHistory } from './history';
-import { changeGuestPersonal, undoGuestHistory, writeGuestEntry } from './guestStore';
+import { saveGuestWithPhoto, changeGuestPersonal, undoGuestHistory, writeGuestEntry } from './guestStore';
 import { ExpenseDays } from './ExpenseDays';
 import { deviceDate, groupActivity } from './spending';
 import { categoryLabel } from './categories';
@@ -133,6 +134,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
   const [cloudAccounts, accountWarning] = useAccounts(userId);
   const accounts = userId ? cloudAccounts : directory.accounts;
   const [entryId] = useState(moneyId);
+  const [photo, setPhoto] = useState(null);
   const [groupId] = useState(moneyId);
   const [selfId] = useState(moneyId);
   const ids = useRef(new Map());
@@ -180,13 +182,13 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
       }
       if (!userId) {
         const saved = { ...entry, ...details, kind: 'personal', createdAt: Date.now() };
-        await onLocal(saved);
+        await saveGuestWithPhoto(saved, photo, () => onLocal(saved));
         onCreated?.({ id: entry.id, description: entry.description, amount: total,
           undo: () => changeGuestPersonal(saved, null) });
         void rememberCategory(null, details.category);
         return;
       }
-      const created = await enqueueExpense(userId, { mode, entry, details });
+      const created = await enqueueExpense(userId, { mode, entry, details, photo });
       onCreated?.(created);
     } else {
       // A private-only edit must never rebalance a split or write group history.
@@ -223,8 +225,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
           onClose();
         } else {
           const groupId = selectedGroup?.id ?? ledger.id;
-          if (selectedGroup) await onLocal(entry, groupId);
-          else await onLocal(ledger);
+          await saveGuestWithPhoto(entry, photo, () => selectedGroup ? onLocal(entry, groupId) : onLocal(ledger));
           onCreated?.({ id: entry.id, description: entry.description, amount: total,
             undo: () => writeGuestEntry(groupId, null, entry) });
         }
@@ -242,7 +243,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
         onClose();
         return;
       }
-      const created = await enqueueExpense(userId,{mode:'Split',entry,details,groupId:selectedGroup?.id??groupId,
+      const created = await enqueueExpense(userId,{mode:'Split',entry,details,photo,groupId:selectedGroup?.id??groupId,
         members:selectedGroup?null:members,self,accountId:paidBy===self?account:null});
       onCreated?.(created);
     }
@@ -257,7 +258,7 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
       <Text style={styles.body}>Paid by {members.find(m => m.id === paidBy)?.name} · {date}</Text>
       <Text style={styles.label}>Your share · {money(shares?.find(s => s.member === self)?.amount ?? 0)}</Text>
     </View>
-    <Text style={styles.body}>This replaces your personal purchase. Group members can see the bill and shares. Your category and notes stay private.</Text>
+    <Text style={styles.body}>This replaces your personal purchase and removes any private photo. Group members can see the bill and shares. Your category and notes stay private.</Text>
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button title={busy ? 'Saving…' : 'Confirm split'} disabled={busy} onPress={() => run(save, 'convert')} />
     <Button secondary title="Back to edit" disabled={busy} onPress={() => setConfirming(false)} />
@@ -312,13 +313,14 @@ export function QuickAdd({ userId, group, original, onConvert, onGuestChange, pe
         onChangeText={v => setDraft({ ...draft, values: { ...values, [m.id]: v } })} />)}
       <Text accessibilityLiveRegion="polite" style={styles.small}>{splitHint()}</Text>
     </>}
+    {sheet === 'Receipt photo' && <PhotoPicker photo={photo} onChange={setPhoto} shared={split} userId={userId} />}
     {sheet === 'Private details' && <>
       <Text style={styles.small}>Only you can see these details.</Text>
       {canFund && accountWarning}
       <PrivateFields tags={tags} onChange={setTags} account={account} onAccount={setAccount} accounts={accounts} canFund={canFund} />
     </>}
   </>;
-  return <SpendEditor onRepeat={repeat} userId={userId} deviceItems={deviceItems} editing={!!original}
+  return <SpendEditor photo={photo} onRepeat={repeat} userId={userId} deviceItems={deviceItems} editing={!!original}
     mode={mode} onMode={group || personalOnly ? null : next => {
       if (next !== mode) operation.feedback('selection');
       operation.clearError();
@@ -482,6 +484,7 @@ export function SpendingActions({ row, userId, onClose, onEdit, onOpenGroup, onD
       <Text style={styles.label}>{row.description}</Text>
       <Text style={styles.body}>{row.day} · {categoryLabel(row.category)}</Text>
       {!!details && <Text style={styles.small}>{details}</Text>}
+      <SavedPhoto row={row} userId={userId} />
       <Text style={styles.label}>{row.groupTotal ? 'Split total · ' : row.shared ? 'Your share · ' : ''}{money(row.amount)}</Text>
       {row.shared && <Text style={styles.small}>Bill changes and deletion affect the group. Your category and notes stay private.</Text>}
     </View>
@@ -586,7 +589,7 @@ export function DeleteExpense({ entry, shared, onDelete, operation, children }) 
   </View>;
   return <View style={styles.card}>
     <Text style={styles.label}>Delete {entry.description} · {money(entry.amount_paise ?? entry.amount)}?</Text>
-    <Text style={styles.body}>{shared ? 'Balances will update for everyone. Repayments and history will remain.' : 'This cannot be undone.'}</Text>
+    <Text style={styles.body}>{shared ? 'Balances will update for everyone. Repayments and history will remain. Any attached photo will be deleted permanently.' : 'This cannot be undone.'}</Text>
     {!operation && !!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     <Button secondary disabled={busy} title="Cancel" onPress={() => setConfirm(false)} />
     <Button disabled={busy} title={busy ? 'Deleting…' : 'Confirm delete'} onPress={() => run(onDelete, 'remove')} />

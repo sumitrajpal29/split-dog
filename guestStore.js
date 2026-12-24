@@ -1,3 +1,5 @@
+import { removePhoto, writePhoto } from './photoStore';
+import { photoIds } from './spendPhotos';
 import { finishImport } from './splitDirectory.js';
 import { UserError } from './errors.js';
 import { logChange, convertGuestPurchase, undoDeviceHistory } from './history.js';
@@ -13,14 +15,31 @@ export async function guestItems() {
 
 async function change(transform) {
   async function write() {
-    const items = transform(await guestItems());
+    const previous = await guestItems();
+    const items = transform(previous);
     await AsyncStorage.setItem(key, JSON.stringify(items));
+    const retained = photoIds(items);
+    for (const id of photoIds(previous)) {
+      if (!retained.has(id)) await removePhoto(id).catch(() => {});
+    }
     return items;
   }
   if (globalThis.navigator?.locks) return navigator.locks.request(key, write);
   const job = queue.then(write);
   queue = job.catch(() => {});
   return job;
+}
+
+export async function saveGuestWithPhoto(entry, jpeg, save) {
+  if (!jpeg) return save();
+  try { await writePhoto(entry.id, jpeg); }
+  catch { throw new UserError('Couldn’t store this photo. Free up device storage or remove the photo.'); }
+  entry.photoId = entry.id;
+  try { return await save(); }
+  catch (issue) {
+    await removePhoto(entry.id).catch(() => {});
+    throw issue;
+  }
 }
 
 export function addGuestItem(item) {

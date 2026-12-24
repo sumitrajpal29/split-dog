@@ -1,3 +1,4 @@
+import { hasPhoto } from './spendPhotos';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Modal, PanResponder, Pressable, SectionList, StyleSheet, Switch, Text, View } from 'react-native';
 import { adjacentPeriod, periodLabel, periodRange } from './periods';
@@ -36,6 +37,7 @@ function SpendRow({ row, onPress, format }) {
       <Text style={styles.label} numberOfLines={1}>{row.description}</Text>
       <Text style={styles.small} numberOfLines={1}>{row.group?.kind === 'one_off' ? 'Direct split' : row.group?.name ?? categoryLabel(row.category)}</Text>
     </View>
+    {hasPhoto(row) && <Icon name="image-outline" size={18} accessibilityLabel="Photo attached" />}
     <View style={styles.trailing}>
       <Text style={styles.label}>{format(row.amount)}</Text>
       {row.shared && <Text style={styles.small}>Your share</Text>}

@@ -1,3 +1,4 @@
+import { photoPair } from './photoProcessing';
 import { readPhoto } from './photoStore';
 import { saveCloudPhoto } from './spendPhotos';
 import { UserError, userMessage } from './errors.js';
@@ -59,7 +60,7 @@ function ImportItem({ item, user, onSaved }) {
           if (!entry.photoId) return;
           const jpeg = await readPhoto(entry.photoId);
           if (!jpeg) throw new UserError('Couldn’t read the receipt photo on this device.');
-          await saveCloudPhoto(client, groupId, entry.id, jpeg, true);
+          await saveCloudPhoto(client, groupId, entry.id, await photoPair(jpeg), true);
         }
         if (record.kind === 'personal') {
           await savePersonalExpense(client, user.id, { ...record, accountId: null });

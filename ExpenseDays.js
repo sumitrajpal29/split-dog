@@ -1,3 +1,4 @@
+import { hasPhoto } from './spendPhotos';
 import React from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { categoryLabel } from './categories';
@@ -21,6 +22,7 @@ export function ExpenseDays({ rows, onSpend }) {
             <Text style={[styles.small, tag]}>{categoryLabel(row.category)}</Text>
           </View>}
         </View>
+        {hasPhoto(row) && <Icon name="image-outline" size={18} accessibilityLabel="Photo attached" />}
         <View style={{ alignItems: 'flex-end' }}>
           <Text style={styles.label}>{money(row.amount)}</Text>
           {row.shared && <Text style={styles.small}>{row.groupTotal ? 'Split total' : 'Your share'}</Text>}

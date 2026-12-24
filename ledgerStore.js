@@ -24,7 +24,7 @@ async function page(query, sortColumn, cursor) {
 }
 
 export function listPersonalExpenses(client, userId, cursor) {
-  return page(client.from('personal_expenses').select(personalFields).eq('owner_id', userId),
+  return page(client.from('personal_expenses').select(personalFields + ',spend_photos(ready_at)').eq('owner_id', userId),
     'spent_on', cursor);
 }
 
@@ -40,10 +40,10 @@ export async function spendingPage(client, userId, cursor = {}, { day, signal } 
   async function load(shared, prior = { rows: [] }) {
     if (prior.done || prior.rows.length >= spendingPageSize) return prior;
     let query = shared ? client.from('expenses')
-      .select('id,description,group_id,spent_on,created_at,updated_at,amount_paise,groups(name,created_by,kind),shared_expense_notes(category,payment_medium,mood),expense_shares!inner(amount_paise,group_members!inner(user_id))')
+      .select('id,description,group_id,spent_on,created_at,updated_at,amount_paise,groups(name,created_by,kind),spend_photos(ready_at),shared_expense_notes(category,payment_medium,mood),expense_shares!inner(amount_paise,group_members!inner(user_id))')
       .eq('expense_shares.group_members.user_id', userId).gt('expense_shares.amount_paise', 0)
       .eq('shared_expense_notes.owner_id', userId)
-      : client.from('personal_expenses').select(personalFields).eq('owner_id', userId);
+      : client.from('personal_expenses').select(personalFields + ',spend_photos(ready_at)').eq('owner_id', userId);
     if (day) query = query.eq('spent_on', day);
     const keys = ['spent_on', 'created_at', 'id'];
     if (shared) keys.push('group_id');
@@ -86,7 +86,7 @@ export function listGroups(client) {
 }
 
 export function listGroupExpenses(client, groupId, cursor) {
-  return page(client.from('expenses').select(groupFields + ',shared_expense_notes(category,payment_medium,mood),split_funding(account_id)').eq('group_id', groupId), 'spent_on', cursor);
+  return page(client.from('expenses').select(groupFields + ',spend_photos(ready_at),shared_expense_notes(category,payment_medium,mood),split_funding(account_id)').eq('group_id', groupId), 'spent_on', cursor);
 }
 
 export function listRepayments(client, groupId, cursor) {
@@ -197,12 +197,12 @@ export async function categoryExpenses(client, userId, { start, end }, category)
   }
   const [personal, shared, charges] = await Promise.all([
     collect(() => {
-      const query = client.from('personal_expenses').select(personalFields)
+      const query = client.from('personal_expenses').select(personalFields + ',spend_photos(ready_at)')
         .eq('owner_id', userId);
       return category == null ? query.is('category', null) : query.eq('category', category);
     }),
     collect(() => client.from('expenses')
-      .select('id,description,spent_on,updated_at,amount_paise,group_id,groups(name,created_by,kind),expense_shares!inner(amount_paise,group_members!inner(user_id)),shared_expense_notes(category,payment_medium,mood)')
+      .select('id,description,spent_on,updated_at,amount_paise,group_id,groups(name,created_by,kind),spend_photos(ready_at),expense_shares!inner(amount_paise,group_members!inner(user_id)),shared_expense_notes(category,payment_medium,mood)')
       .eq('expense_shares.group_members.user_id', userId)
       .eq('shared_expense_notes.owner_id', userId)),
     category === 'loan_charges' ? collect(() => client.from('loan_installments')

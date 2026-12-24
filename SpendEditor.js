@@ -156,7 +156,7 @@ export function SpendEditor({ photo, onRepeat, userId, deviceItems, editing, mod
               <Text accessibilityRole="header" style={styles.section}>{editing ? 'Edit expense' : 'Add spend'}</Text>}
             {editing ? <View style={{ width: 46 }} /> : photo ?
               <Pressable accessibilityRole="button" accessibilityLabel="Review photo" onPress={() => openSheet('Receipt photo')}>
-                <Image style={styles.iconButton} source={{ uri: 'data:image/jpeg;base64,' + photo }} />
+                <Image style={styles.iconButton} source={{ uri: 'data:image/jpeg;base64,' + photo.thumb }} />
               </Pressable> : <IconButton icon="camera-outline" label="Add photo" onPress={() => openSheet('Receipt photo')} />}
           </View>
           {!compact && toggle}

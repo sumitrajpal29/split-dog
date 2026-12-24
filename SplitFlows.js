@@ -565,7 +565,7 @@ export function PendingSync({ userId, onSynced }) {
     }
     void check();
     const timer = setInterval(check, 15000);
-    const stop = watchPendingExpenses(owner => { if (owner === userId) void check(false); });
+    const stop = watchPendingExpenses((owner, upload) => { if (owner === userId) void check(upload); });
     return () => { active = false; clearInterval(timer); stop(); };
   }, [userId, revision, onSynced]);
   const status = message ? 'Retry sync' : count === null ? 'Checking…'

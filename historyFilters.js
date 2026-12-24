@@ -80,7 +80,7 @@ export function filterHistory(rows, { query = '', type, start, end, category, ac
 
 const groupFields = 'group_id,groups(name,kind,created_by,group_members(id,user_id,display_name))';
 const common = 'id,amount_paise,created_at';
-const spend = common + ',description,spent_on,updated_at';
+const spend = common + ',description,spent_on,updated_at,spend_photos(ready_at)';
 const fields = {
   personal_expenses: spend + ',category,payment_medium,mood,account_id',
   expenses: spend + ',' + groupFields + ',payer_id,expense_shares(member_id,amount_paise),shared_expense_notes(category,payment_medium,mood),split_funding(account_id)',

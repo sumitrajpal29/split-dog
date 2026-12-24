@@ -1,4 +1,6 @@
-import { syncPhotoAfterSave } from './spendPhotos';
+import { saveCloudPhoto } from './spendPhotos';
+import { photoPair } from './photoProcessing';
+import { readPhoto, removePhoto, writePhoto } from './photoStore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clientForAccount } from './supabaseClient';
 import { savePersonalExpense, saveGroupExpense } from './ledgerStore';
@@ -44,7 +46,9 @@ async function submit(client, owner, job) {
   return saved;
 }
 
-async function drain(owner) {
+// The ledger and file transfers use separate locks. A slow image should
+// never hold up a later expense. Only checkpointed jobs enter the photo pass.
+async function drain(owner, photos) {
   let firstError;
   const receipts = new Map();
   for (const key of await pendingExpenses(owner)) {
@@ -52,39 +56,70 @@ async function drain(owner) {
       const raw = await AsyncStorage.getItem(key);
       if (!raw) continue;
       const job = JSON.parse(raw);
+      if (!!job.saved !== photos) continue;
       const client = await clientForAccount(owner);
-      const saved = await syncPhotoAfterSave(client, job, () => submit(client, owner, job),
-        pending => AsyncStorage.setItem(key, JSON.stringify(pending)));
-      await AsyncStorage.removeItem(key);
-      receipts.set(key, saved);
+      if (photos) {
+        const image = job.photo ?? await readPhoto(job.photoRef);
+        if (!image) throw new Error('Missing queued photo');
+        try {
+          await saveCloudPhoto(client, job.groupId, job.entry.id, await photoPair(image));
+        } catch (issue) {
+          // A confirmed deletion while offline cancels the attachment.
+          if (issue.code !== '23503') throw issue;
+        }
+        await AsyncStorage.removeItem(key);
+        if (job.photoRef) await removePhoto(job.photoRef).catch(() => {});
+      } else {
+        const saved = await submit(client, owner, job);
+        if (job.photoRef || job.photo) {
+          await AsyncStorage.setItem(key, JSON.stringify({ ...job, saved }));
+        } else {
+          await AsyncStorage.removeItem(key);
+        }
+        receipts.set(key, saved);
+      }
     } catch (error) { firstError ??= error; }
   }
   return { receipts, firstError };
 }
 
-async function flush(owner) {
-  if (flights.has(owner)) return flights.get(owner);
-  // Serialize tabs too, so an in-flight duplicate cannot reinstate an undone row.
+async function flush(owner, photos = false) {
+  const lock = prefix(owner) + (photos ? 'photos' : '');
+  if (flights.has(lock)) return flights.get(lock);
   const work = globalThis.navigator?.locks
-    ? navigator.locks.request(prefix(owner), () => drain(owner))
-    : drain(owner);
-  flights.set(owner, work);
-  try { return await work; } finally { flights.delete(owner); }
+    ? navigator.locks.request(lock, () => drain(owner, photos))
+    : drain(owner, photos);
+  flights.set(lock, work);
+  try { return await work; } finally { flights.delete(lock); }
 }
 
 export async function flushExpenses(owner) {
-  const { firstError } = await flush(owner);
-  if (firstError) throw firstError;
+  const bills = await flush(owner);
+  const photos = await flush(owner, true);
+  if (bills.firstError || photos.firstError) throw bills.firstError ?? photos.firstError;
 }
 
-export async function enqueueExpense(owner, job) {
+export async function enqueueExpense(owner, { photo, ...job }) {
   const key = prefix(owner) + job.entry.id;
-  await AsyncStorage.setItem(key, JSON.stringify(job));
+  // Store image bytes outside the web localStorage quota, scoped by account.
+  if (photo) {
+    await writePhoto(key, photo);
+    job.photoRef = key;
+  }
+  try {
+    await AsyncStorage.setItem(key, JSON.stringify(job));
+  } catch (issue) {
+    if (photo) await removePhoto(key).catch(() => {});
+    throw issue;
+  }
   let saved;
   try {
     const { receipts } = await flush(owner);
     saved = receipts.get(key);
   } catch { /* Retain the write for the account sync control. */ }
-  for (const listener of listeners) listener(owner);
-  return expenseReceipt(owner, job, saved, () => AsyncStorage.getItem(key), clientForAccount);
+  for (const listener of listeners) listener(owner, !!photo);
+  return expenseReceipt(owner, job, saved, async () => {
+    const raw = await AsyncStorage.getItem(key);
+    return raw && !JSON.parse(raw).saved;
+  }, clientForAccount);
 }

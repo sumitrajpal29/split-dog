@@ -1,3 +1,4 @@
+import { clearPhotoCache } from './spendPhotos';
 import { UserError } from './errors.js';
 import 'react-native-url-polyfill/auto';
 import './authCrypto';
@@ -18,6 +19,7 @@ export const supabase = supabaseConfig ? createClient(supabaseConfig.url, supaba
 export function watchSession(onChange) {
   if (!supabase) return;
   const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+    clearPhotoCache();
     onChange(session);
   });
   let appStateSubscription;

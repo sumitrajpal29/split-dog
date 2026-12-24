@@ -77,9 +77,37 @@ your device and browser. Open a saved expense and tap its photo to enlarge it.
 - Quick Add never copies a receipt. Deleting a spend or converting a personal
   purchase to a split permanently removes the original photo, even after undo.
 
-For native clients, rebuild with the image picker and manipulator modules.
-Apply both photo migrations in order. The database stores one JPEG per spend
-(up to 600,000 base64 characters) separately from ledger rows and history.
+The app re-encodes each photo as a JPEG on the device to strip original
+metadata, including location. It caps the long edge at 1600 pixels, targets
+250 KB and allows up to 450 KB to keep text legible. A separate preview is
+at most 360 pixels and 30 KB. Lists load only attachment status. Opening a
+spend loads its preview, and tapping loads the larger image. Each read checks
+current access before reusing the in-memory cache.
+
+The private Supabase Storage bucket `expense-photos` holds the two files.
+Postgres tracks the spend, uploader, random object key, sizes and upload status.
+Signed-in saves checkpoint the spend before uploading files. Pending files
+stay in account-scoped device storage until sync finishes. Only the uploader
+can write a pending image. Both files must exist before participants can read it.
+
+### Photo deployment
+
+Apply the migrations in order. For projects that have inline receipts, pause
+before `receipt_cutover`. Copy each existing JPEG and a generated thumbnail
+to its reserved folder using a server-side worker, verify both files against
+their source bytes, then set `full_bytes`, `thumb_bytes` and `ready_at`.
+The final migration checks the object sizes before dropping the legacy column.
+Projects without existing receipts can apply all migrations together.
+
+Deploy the cleanup worker with `supabase functions deploy receipt-cleanup --no-verify-jwt`.
+The worker authenticates each request using a single-use, two-minute database
+ticket. It accepts no file paths from callers. Set the project reference in
+`supabase/receipt_schedule.sql` and run it once in the SQL Editor. The job
+expires unfinished uploads after 24 hours. Deleting a spend revokes access
+immediately. Every five minutes, the job checks for files awaiting removal.
+Failed deletions remain queued until both files are gone.
+
+Rebuild native clients with the image picker and manipulator modules.
 
 ## Add a spend
 

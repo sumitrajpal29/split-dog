@@ -2,7 +2,7 @@ import { UserError } from './errors.js';
 import { deleteGroupExpense, deletePersonalExpense } from './ledgerStore.js';
 
 // A queued or partially written expense may be retried later. Only a receipt from
-// this save, after the queue record was removed, is safe to undo. Never fetch
+// this save, after the ledger write was checkpointed, is safe to undo. Never fetch
 // the latest version to delete it, as another member may have since edited it.
 export function expenseReceipt(owner, job, result, isPending, clientForAccount) {
   const { entry, groupId, mode } = job;
